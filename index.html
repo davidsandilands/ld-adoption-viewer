@@ -1,0 +1,1375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LaunchDarkly Adoption Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* LD Brand v3 — 70% Black+Gray / 20% Blue or Lime / 10% other accents */
+  --brand:       #191919;   /* LD Black */
+  --brand-light: #414042;   /* Gray 05 */
+  --brand-dark:  #0F0F0F;
+  --blue:        #405BFF;   /* LD Blue — primary accent */
+  --blue-light:  #7084FF;   /* LD Blue Light */
+  --blue-pale:   #ECEEFF;
+  --cyan:        #3DD6F5;   /* LD Cyan */
+  --cyan-dark:   #238CA3;
+  --lime:        #DDFF46;   /* LD Lime */
+  --lime-dark:   #ADD300;
+  --purple:      #A34FDE;   /* LD Purple */
+  --orange:      #FF9D29;   /* LD Orange */
+  --orange-dark: #D57B10;
+  --pink:        #FF35A2;   /* LD Pink */
+  --pink-dark:   #C51A77;
+  --amber:       #405BFF;   /* maps to LD Blue for chart bars */
+  --green:       #ADD300;   /* maps to LD Lime Dark for positive */
+  --red:         #FF35A2;   /* maps to LD Pink for errors */
+  --yellow:      #FF9D29;   /* maps to LD Orange for warnings */
+  --bg:          #F8F8F8;   /* Gray 01 */
+  --card:        #FFFFFF;
+  --border:      #D1D6D9;   /* Gray 02 */
+  --text:        #191919;   /* LD Black */
+  --muted:       #6D6E71;   /* Gray 04 */
+  --subtle:      #A7A9AC;   /* Gray 03 */
+  --stripe:      #F8F8F8;   /* Gray 01 */
+  --shadow:      0 1px 4px rgba(25,25,25,.12);
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ── CONFIG PANEL ── */
+.config-panel {
+  background: var(--card);
+  border-bottom: 3px solid var(--blue);
+  padding: 18px 32px 20px;
+}
+.config-panel h2 {
+  font-family: 'Sora', 'Inter', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--brand);
+  margin-bottom: 14px;
+  letter-spacing: -.01em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ld-pennant {
+  display: inline-block;
+  width: 18px;
+  height: 16px;
+  background: var(--blue);
+  clip-path: polygon(0 0, 100% 0, 72% 50%, 100% 100%, 0 100%);
+  flex-shrink: 0;
+}
+.config-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.config-group { display: flex; flex-direction: column; gap: 5px; }
+.config-group label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+.config-group input,
+.config-group select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  background: var(--card);
+  outline: none;
+  transition: border-color .15s;
+  min-width: 160px;
+}
+.config-group.wide input { min-width: 260px; }
+.config-group input:focus,
+.config-group select:focus { border-color: var(--brand); }
+
+.btn-primary {
+  height: 36px;
+  padding: 0 20px;
+  background: var(--brand);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s;
+}
+.btn-primary:hover { background: var(--brand-dark); }
+.btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+
+.btn-secondary {
+  height: 36px;
+  padding: 0 14px;
+  background: var(--blue-pale);
+  color: var(--blue);
+  border: 1.5px solid var(--blue);
+  border-radius: 6px;
+  font-family: 'Inter', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background .15s;
+}
+.btn-secondary:hover { background: #DDE0FF; }
+.btn-secondary:disabled { opacity: .5; cursor: not-allowed; }
+
+.input-btn-pair { display: flex; gap: 6px; }
+.input-btn-pair input { flex: 1; min-width: 0; }
+
+.config-group.api-key-group { flex: 2; min-width: 300px; }
+
+select:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ── STATUS BAR ── */
+.status-bar {
+  padding: 6px 32px;
+  font-size: 12px;
+  color: var(--muted);
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--brand);
+  border-radius: 50%;
+  animation: spin .7s linear infinite;
+  flex-shrink: 0;
+}
+.spinner.active { display: block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.error-bar {
+  display: none;
+  margin: 0 32px 12px;
+  padding: 10px 14px;
+  background: #FEE2E2;
+  border: 1px solid #FCA5A5;
+  border-radius: 6px;
+  color: #991B1B;
+  font-size: 13px;
+}
+
+/* ── DASHBOARD ── */
+#dashboard { display: none; }
+
+.dash-header {
+  background: var(--brand);
+  background-image: radial-gradient(circle, rgba(64,91,255,.18) 1px, transparent 1px);
+  background-size: 22px 22px;
+  padding: 16px 32px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 3px solid var(--blue);
+}
+.dash-header h1 {
+  font-family: 'Sora', 'Inter', sans-serif;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dash-header h1 .ld-pennant { width: 22px; height: 19px; }
+.dash-header-meta {
+  text-align: right;
+  line-height: 1.5;
+}
+.dash-header-meta .org { color: var(--cyan); font-size: 13px; font-weight: 600; }
+.dash-header-meta .date { color: rgba(255,255,255,.55); font-size: 12px; }
+
+/* KPI CARDS */
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  padding: 20px 32px 4px;
+}
+.kpi-card {
+  background: var(--card);
+  border-radius: 8px;
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+  border-top: 3px solid var(--border);
+}
+.kpi-card.c-brand  { border-top-color: var(--blue); }
+.kpi-card.c-blue   { border-top-color: var(--cyan); }
+.kpi-card.c-amber  { border-top-color: var(--purple); }
+.kpi-card.c-green  { border-top-color: var(--lime-dark); }
+.kpi-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.kpi-val {
+  font-family: 'Sora', 'Inter', sans-serif;
+  font-size: 38px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.kpi-sub { font-size: 11px; color: var(--subtle); }
+
+/* SECTIONS */
+.section {
+  background: var(--card);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  margin: 20px 32px 0;
+  overflow: hidden;
+}
+.section-hd {
+  background: var(--brand);
+  padding: 9px 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-left: 4px solid var(--blue);
+}
+.layer-chip {
+  background: var(--blue);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.section-hd h2 { color: #fff; font-size: 13px; font-weight: 600; }
+.section-hd .section-sub { color: rgba(255,255,255,.7); font-size: 12px; margin-left: auto; }
+.section-bd { padding: 20px; }
+
+/* TWO-COL GRID */
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.sub-hd {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--border);
+  margin-bottom: 14px;
+}
+
+/* TABLES */
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th {
+  background: #374151;
+  color: #fff;
+  padding: 7px 12px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  white-space: nowrap;
+}
+.tbl td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.tbl tr:nth-child(even) td { background: var(--stripe); }
+.tbl tr:hover td { background: #EEF2FF; }
+
+/* BADGES */
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.bg-good   { background: rgba(61,214,245,.15);  color: var(--cyan-dark); }
+.bg-warn   { background: rgba(255,157,41,.15);  color: var(--orange-dark); }
+.bg-bad    { background: rgba(255,53,162,.15);  color: var(--pink-dark); }
+.bg-blue   { background: var(--blue-pale);      color: #2A3BA6; }
+.bg-muted  { background: #F3F4F6;               color: #4B5563; }
+
+/* BAR CHARTS */
+.bar-rows { display: flex; flex-direction: column; gap: 8px; }
+.bar-row { display: flex; align-items: center; gap: 10px; }
+.bar-lbl  { width: 150px; font-size: 12px; text-align: right; flex-shrink: 0; }
+.bar-track {
+  flex: 1;
+  background: #F3F4F6;
+  border-radius: 4px;
+  height: 18px;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--amber);
+  transition: width .4s ease;
+}
+.bar-val { width: 56px; font-size: 12px; font-weight: 600; flex-shrink: 0; }
+
+/* STAT BOXES */
+.stat-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; margin-bottom: 18px; }
+.stat-box {
+  background: var(--stripe);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  text-align: center;
+}
+.stat-num { font-size: 28px; font-weight: 800; line-height: 1.1; }
+.stat-desc { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-top: 4px; }
+.stat-box.s-good .stat-num   { color: var(--cyan-dark); }
+.stat-box.s-warn .stat-num   { color: var(--orange-dark); }
+.stat-box.s-bad  .stat-num   { color: var(--pink-dark); }
+
+/* INFO NOTES */
+.note {
+  background: var(--blue-pale);
+  border-left: 3px solid var(--blue);
+  padding: 10px 14px;
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  color: #2A3BA6;
+  margin-top: 16px;
+}
+.note code { font-family: 'Fira Mono', 'Consolas', monospace; background: rgba(64,91,255,.1); padding: 1px 4px; border-radius: 3px; font-size: 11px; color: var(--blue); }
+
+/* API DOCS */
+.api-section { margin: 20px 32px 32px; }
+.api-toggle {
+  width: 100%;
+  background: var(--brand);
+  border: none;
+  border-radius: 8px;
+  border-left: 4px solid var(--blue);
+  padding: 11px 18px;
+  text-align: left;
+  cursor: pointer;
+  font-family: 'Inter', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255,255,255,.7);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.api-toggle:hover { background: var(--brand-light); }
+.api-body {
+  display: none;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-top: none;
+  border-left: 4px solid var(--blue);
+  border-radius: 0 0 8px 8px;
+  overflow: hidden;
+}
+.api-body.open { display: block; }
+.api-entry {
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.api-entry:last-child { border-bottom: none; }
+.api-entry-hd { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.api-entry h4 { font-size: 13px; font-weight: 700; color: var(--brand); }
+.api-layer-chip {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  background: var(--stripe);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.api-entry .purpose { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.api-code-wrap { position: relative; }
+.api-code-wrap pre {
+  background: #1E1E2E;
+  color: #CDD6F4;
+  padding: 12px 40px 12px 14px;
+  border-radius: 6px;
+  font-family: 'Consolas', 'Monaco', 'Fira Mono', monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.6;
+}
+.copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: rgba(255,255,255,.1);
+  color: #CDD6F4;
+  border: 1px solid rgba(255,255,255,.15);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.copy-btn:hover { background: rgba(255,255,255,.2); }
+.api-entry .fields { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.api-entry .fields strong { color: var(--text); }
+
+/* ACCOUNT CONTEXT STRIP */
+.account-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 32px;
+  background: var(--blue-pale);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.account-strip .sep { color: var(--border); margin: 0 2px; }
+.account-strip strong { color: var(--blue); font-weight: 600; }
+.account-strip .scope-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--blue);
+  background: white;
+  border: 1px solid var(--blue);
+  padding: 1px 7px;
+  border-radius: 10px;
+}
+
+/* FLAG STATUS CHART */
+.status-legend { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.status-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+
+/* RESPONSIVE */
+@media (max-width: 960px) {
+  .kpi-row { grid-template-columns: repeat(2,1fr); }
+  .two-col  { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .kpi-row  { grid-template-columns: 1fr; }
+  .config-grid { flex-direction: column; }
+  .config-group input, .config-group.wide input { min-width: 100%; width: 100%; }
+  .dash-header { flex-direction: column; gap: 4px; align-items: flex-start; }
+  .kpi-row, .section, .api-section { margin-left: 16px; margin-right: 16px; }
+}
+</style>
+</head>
+<body>
+
+<!-- ── CONFIG ── -->
+<div class="config-panel">
+  <h2><span class="ld-pennant"></span>LaunchDarkly Adoption Dashboard</h2>
+  <div class="config-grid">
+    <div class="config-group api-key-group">
+      <label>API Key</label>
+      <div class="input-btn-pair">
+        <input type="password" id="apiKey" placeholder="api-key-xxxxxxxxx…" autocomplete="off" />
+        <button class="btn-secondary" id="connectBtn" onclick="connectToLD()">Connect</button>
+      </div>
+    </div>
+    <div class="config-group">
+      <label>Project</label>
+      <select id="projectKey" disabled onchange="onProjectSelected()">
+        <option value="">— enter API key first —</option>
+      </select>
+    </div>
+    <div class="config-group">
+      <label>Environment</label>
+      <select id="envKey" disabled>
+        <option value="">— select project first —</option>
+      </select>
+    </div>
+    <div class="config-group">
+      <label>Activity Window</label>
+      <select id="timeWindow">
+        <option value="30">30 days</option>
+        <option value="60">60 days</option>
+        <option value="90">90 days</option>
+      </select>
+    </div>
+    <div class="config-group" style="justify-content:flex-end">
+      <label>&nbsp;</label>
+      <button class="btn-primary" id="loadBtn" onclick="loadDashboard()">Load Dashboard</button>
+    </div>
+  </div>
+</div>
+
+<div class="status-bar">
+  <div class="spinner" id="spinner"></div>
+  <span id="statusMsg"></span>
+</div>
+<div class="error-bar" id="errorBar"></div>
+
+<!-- ── DASHBOARD ── -->
+<div id="dashboard">
+
+  <div class="dash-header">
+    <h1 id="dashTitle"><span class="ld-pennant"></span>LaunchDarkly — Adoption Dashboard</h1>
+    <div class="dash-header-meta">
+      <div class="date" id="dashDate"></div>
+    </div>
+  </div>
+
+  <!-- Account context strip -->
+  <div class="account-strip" id="account-strip">
+    <span>Account-wide context:</span>
+    <strong id="strip-projects">—</strong> <span>projects</span>
+    <span class="sep">·</span>
+    <strong id="strip-apps">—</strong> <span>apps registered</span>
+    <span class="sep">·</span>
+    <strong id="strip-teams">—</strong> <span>teams</span>
+    <span class="scope-badge" id="strip-scope">project scope</span>
+  </div>
+
+  <!-- KPI row — all project-scoped -->
+  <div class="kpi-row">
+    <div class="kpi-card c-brand">
+      <div class="kpi-lbl">Total Flags</div>
+      <div class="kpi-val" id="kpi-projects">—</div>
+      <div class="kpi-sub" id="kpi-projects-sub">active, non-archived</div>
+    </div>
+    <div class="kpi-card c-blue">
+      <div class="kpi-lbl">Evaluated in Env</div>
+      <div class="kpi-val" id="kpi-flags">—</div>
+      <div class="kpi-sub" id="kpi-flags-sub">flags with active status</div>
+    </div>
+    <div class="kpi-card c-amber">
+      <div class="kpi-lbl">Adoption Rate</div>
+      <div class="kpi-val" id="kpi-apps">—</div>
+      <div class="kpi-sub" id="kpi-apps-sub">flags actively evaluated</div>
+    </div>
+    <div class="kpi-card c-green">
+      <div class="kpi-lbl">Flag Health</div>
+      <div class="kpi-val" id="kpi-adoption">—</div>
+      <div class="kpi-sub" id="kpi-adoption-sub">flags with a maintainer</div>
+    </div>
+  </div>
+
+  <!-- Layer 1: Team & Area -->
+  <div class="section">
+    <div class="section-hd">
+      <span class="layer-chip">Layer 1</span>
+      <h2>Team &amp; Area</h2>
+      <span class="section-sub">Who owns it and where is it scoped</span>
+    </div>
+    <div class="section-bd">
+      <div class="two-col">
+        <div>
+          <div class="sub-hd">Flag Ownership by Team</div>
+          <div id="team-chart" class="bar-rows"></div>
+        </div>
+        <div>
+          <div class="sub-hd">Ownership Health</div>
+          <div id="ownership-stats"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Layer 2: Application -->
+  <div class="section">
+    <div class="section-hd">
+      <span class="layer-chip">Layer 2</span>
+      <h2>Application</h2>
+      <span class="section-sub">Where flags actually evaluate at runtime</span>
+    </div>
+    <div class="section-bd" id="app-section"></div>
+  </div>
+
+  <!-- Layer 3: Engineer Activity -->
+  <div class="section">
+    <div class="section-hd">
+      <span class="layer-chip">Layer 3</span>
+      <h2>Engineer Activity</h2>
+      <span class="section-sub">Who is doing the work — team rollup first</span>
+    </div>
+    <div class="section-bd" id="engineer-section"></div>
+  </div>
+
+  <!-- Hygiene -->
+  <div class="section">
+    <div class="section-hd">
+      <span class="layer-chip">Hygiene</span>
+      <h2>Governance &amp; Flag Health</h2>
+      <span class="section-sub">Are flags well-managed once they exist</span>
+    </div>
+    <div class="section-bd" id="hygiene-section"></div>
+  </div>
+
+  <!-- API Docs -->
+  <div class="api-section">
+    <button class="api-toggle" onclick="toggleDocs(this)">
+      <span>API Reference — all calls used in this dashboard with cURL examples</span>
+      <span>▼</span>
+    </button>
+    <div class="api-body" id="api-body"></div>
+  </div>
+
+</div><!-- /dashboard -->
+
+<script>
+'use strict';
+
+const BASE = 'https://app.launchdarkly.com/api/v2';
+let G = {}; // global state
+
+// ── Fetch helpers ──────────────────────────────────────────────────────────
+
+async function ld(path) {
+  const r = await fetch(BASE + path, { headers: { 'Authorization': G.apiKey } });
+  if (!r.ok) {
+    const t = await r.text().catch(() => '');
+    throw new Error(`${r.status} ${r.statusText}${t ? ' — ' + t.slice(0,200) : ''}`);
+  }
+  return r.json();
+}
+
+// Audit log uses cursor pagination via _links.next, max limit=20 per page.
+async function ldAuditPages(firstPath, maxPages = 5) {
+  let all = [], path = firstPath, page = 0;
+  while (path && page < maxPages) {
+    const d = await ld(path);
+    all = all.concat(d.items || []);
+    const next = d._links?.next?.href;
+    path = next ? next.replace('https://app.launchdarkly.com', '') : null;
+    page++;
+  }
+  return all;
+}
+
+async function ldAll(path, key = 'items') {
+  const limit = 100;
+  let offset = 0, all = [];
+  while (true) {
+    const sep = path.includes('?') ? '&' : '?';
+    const d = await ld(`${path}${sep}limit=${limit}&offset=${offset}`);
+    const page = d[key] || d.items || [];
+    all = all.concat(page);
+    if (page.length < limit) break;
+    offset += limit;
+    if (offset >= 5000) break;
+  }
+  return all;
+}
+
+// ── Connect: fetch projects, populate dropdown ─────────────────────────────
+
+async function connectToLD() {
+  const apiKey = document.getElementById('apiKey').value.trim();
+  if (!apiKey) { showError('Enter an API key first.'); return; }
+
+  G.apiKey = apiKey;
+  const connectBtn = document.getElementById('connectBtn');
+  const projectSel = document.getElementById('projectKey');
+  const envSel     = document.getElementById('envKey');
+
+  connectBtn.disabled = true;
+  connectBtn.textContent = 'Connecting…';
+  setError('');
+
+  try {
+    const items = await ldAll('/projects');
+    const projects = items.sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key));
+
+    projectSel.innerHTML = '<option value="">— select a project —</option>' +
+      projects.map(p => `<option value="${esc(p.key)}">${esc(p.name || p.key)}</option>`).join('');
+    projectSel.disabled = false;
+
+    envSel.innerHTML = '<option value="">— select project first —</option>';
+    envSel.disabled = true;
+
+    connectBtn.textContent = `✓ ${projects.length} projects`;
+    connectBtn.disabled = false;
+  } catch(e) {
+    showError('Could not connect: ' + e.message);
+    connectBtn.textContent = 'Connect';
+    connectBtn.disabled = false;
+    G.apiKey = null;
+  }
+}
+
+// ── Project selected: fetch environments ───────────────────────────────────
+
+async function onProjectSelected() {
+  const projectKey = document.getElementById('projectKey').value;
+  const envSel     = document.getElementById('envKey');
+
+  if (!projectKey) {
+    envSel.innerHTML = '<option value="">— select project first —</option>';
+    envSel.disabled = true;
+    return;
+  }
+
+  envSel.innerHTML = '<option value="">Loading…</option>';
+  envSel.disabled = true;
+
+  try {
+    const data = await ld(`/projects/${projectKey}/environments?limit=50`);
+    const envs = (data.items || []).sort((a, b) => {
+      // Put production first, then alphabetical
+      if (a.key === 'production') return -1;
+      if (b.key === 'production') return 1;
+      return (a.name || a.key).localeCompare(b.name || b.key);
+    });
+
+    envSel.innerHTML = envs.map(e =>
+      `<option value="${esc(e.key)}">${esc(e.name || e.key)}</option>`
+    ).join('');
+    envSel.disabled = false;
+  } catch(e) {
+    envSel.innerHTML = '<option value="production">production</option>';
+    envSel.disabled = false;
+  }
+}
+
+// ── Main loader ────────────────────────────────────────────────────────────
+
+async function loadDashboard() {
+  const apiKey    = G.apiKey || document.getElementById('apiKey').value.trim();
+  const projectKey= document.getElementById('projectKey').value;
+  const envKey    = document.getElementById('envKey').value || 'production';
+  const days      = parseInt(document.getElementById('timeWindow').value, 10);
+
+  if (!apiKey) { showError('Connect with an API key first.'); return; }
+  if (!projectKey) { showError('Select a project first.'); return; }
+  if (!envKey) { showError('Select an environment first.'); return; }
+
+  G = { ...G, apiKey, projectKey, envKey, days };
+
+  setLoading(true, 'Authenticating…');
+  setError('');
+  document.getElementById('dashboard').style.display = 'none';
+
+  try {
+    setLoading(true, 'Loading projects…');
+    const projData = await ld('/projects?limit=200');
+    G.projects = projData.items || [];
+
+    setLoading(true, 'Loading flags…');
+    G.flags = await ldAll(`/flags/${projectKey}`);
+
+    setLoading(true, 'Loading flag evaluation statuses…');
+    let statuses = [];
+    G.statusesError = null;
+    try {
+      const sd = await ld(`/flag-statuses/${projectKey}/${envKey}`);
+      statuses = sd.items || [];
+      // normalise: some responses put name at top level, some under .default
+      statuses = statuses.map(s => ({
+        ...s,
+        _name: s.default?.name || s.name || 'unknown',
+        _lastRequested: s.default?.lastRequested || s.lastRequested || null
+      }));
+    } catch(e) { G.statusesError = e.message; }
+    G.statuses = statuses;
+
+    setLoading(true, 'Loading applications…');
+    G.apps = [];
+    G.appsError = null;
+    try {
+      G.apps = await ldAll('/applications');
+    } catch(e) { G.appsError = e.message; }
+
+    setLoading(true, 'Loading teams…');
+    G.teams = await ldAll('/teams');
+
+    setLoading(true, 'Loading audit log…');
+    G.audit = [];
+    G.auditAll = [];
+    G.auditError = null;
+    try {
+      const after = Date.now() - days * 86400000;
+      // Audit log max limit=20 per page; uses _links.next cursor pagination (not offset).
+      // spec=proj/{key} is not a valid server-side filter — fetch account-wide and filter client-side.
+      // Service token / MCP changes will not appear as member activity regardless of filter.
+      const auditPath = `/auditlog?after=${after}&limit=20`;
+      const allEntries = await ldAuditPages(auditPath, 5);
+      G.auditAll = allEntries;
+      G.audit = allEntries.filter(e => {
+        const resources = e.target?.resources || (e.spec ? [e.spec] : []);
+        return resources.some(r => r.includes(`proj/${projectKey}`));
+      });
+    } catch(e) {
+      const auditPath = `/auditlog?after=${Date.now() - days*86400000}&limit=20`;
+      G.auditError = `${e.message} | URL: ${BASE}${auditPath}`;
+    }
+
+    setLoading(false, `Loaded ${G.flags.length} flags · ${G.statuses.length} statuses · ${G.apps.length} apps · ${G.audit.length} project audit entries (${G.auditAll?.length || 0} account-wide)${G.statusesError ? ' ⚠ statuses error' : ''}`);
+    render();
+  } catch(e) {
+    setLoading(false, '');
+    showError('API error: ' + e.message);
+  }
+}
+
+// ── Render ─────────────────────────────────────────────────────────────────
+
+function render() {
+  const { flags, statuses, projects, apps, teams, audit, projectKey, envKey, days } = G;
+
+  const activeFlags = flags.filter(f => !f.archived);
+
+  // Project-scoped KPI values
+  const activeEval    = statuses.filter(s => s._name === 'active').length;
+  const adoptionPct   = activeFlags.length ? Math.round(activeEval / activeFlags.length * 100) : 0;
+  const withMaintainer= activeFlags.filter(f => f.maintainerId || f.maintainerTeamKey).length;
+  const healthPct     = activeFlags.length ? Math.round(withMaintainer / activeFlags.length * 100) : 0;
+
+  // Header
+  document.getElementById('dashTitle').textContent = `${projectKey} — Adoption Dashboard`;
+  document.getElementById('dashDate').textContent = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  // Account-level context strip
+  set('strip-projects', projects.length);
+  set('strip-apps', apps.length || '—');
+  set('strip-teams', teams.length);
+  set('strip-scope', `${projectKey} · ${envKey}`);
+
+  // KPIs — all project-scoped
+  set('kpi-projects', activeFlags.length.toLocaleString());
+  set('kpi-projects-sub', `active flags in ${projectKey}`);
+  set('kpi-flags', activeEval.toLocaleString());
+  set('kpi-flags-sub', `active status in ${envKey}`);
+  set('kpi-apps', adoptionPct + '%');
+  set('kpi-apps-sub', `${activeEval} of ${activeFlags.length} flags evaluated`);
+  set('kpi-adoption', healthPct + '%');
+  set('kpi-adoption-sub', `${withMaintainer} of ${activeFlags.length} have a maintainer`);
+
+  renderLayer1(activeFlags, teams);
+  renderLayer2(apps, statuses, activeFlags, projectKey);
+  renderLayer3(audit, teams, days, projectKey);
+  renderHygiene(activeFlags, flags);
+  renderApiDocs();
+
+  document.getElementById('dashboard').style.display = 'block';
+}
+
+// Layer 1 — Team & Area
+function renderLayer1(activeFlags, teams) {
+  const teamMap = {};
+  for (const t of teams) teamMap[t.key] = t.name || t.key;
+
+  const byTeam = {};
+  let noOwner = 0, individualOnly = 0;
+
+  for (const f of activeFlags) {
+    if (f.maintainerTeamKey) {
+      byTeam[f.maintainerTeamKey] = (byTeam[f.maintainerTeamKey] || 0) + 1;
+    } else if (f.maintainerId) {
+      individualOnly++;
+    } else {
+      noOwner++;
+    }
+  }
+
+  const sorted = Object.entries(byTeam)
+    .map(([k, c]) => ({ key: k, name: teamMap[k] || k, count: c }))
+    .sort((a, b) => b.count - a.count).slice(0, 10);
+
+  const max = sorted[0]?.count || 1;
+  const chartHtml = sorted.length
+    ? sorted.map(t => barRow(esc(t.name), t.count / max * 100, `${t.count} flags`)).join('')
+    : '<p style="color:var(--subtle);font-size:13px">No team-maintained flags found for this project.</p>';
+
+  document.getElementById('team-chart').innerHTML = chartHtml;
+
+  const owned = activeFlags.length - noOwner;
+  const pct = activeFlags.length ? Math.round(owned / activeFlags.length * 100) : 0;
+
+  document.getElementById('ownership-stats').innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-box ${pct >= 80 ? 's-good' : pct >= 50 ? 's-warn' : 's-bad'}">
+        <div class="stat-num">${pct}%</div>
+        <div class="stat-desc">Flags with owner</div>
+      </div>
+      <div class="stat-box ${noOwner === 0 ? 's-good' : 's-bad'}">
+        <div class="stat-num">${noOwner}</div>
+        <div class="stat-desc">No maintainer</div>
+      </div>
+      <div class="stat-box s-warn">
+        <div class="stat-num">${individualOnly}</div>
+        <div class="stat-desc">Individual only</div>
+      </div>
+    </div>
+    <p style="font-size:12px;color:var(--muted)">
+      Team maintainership is preferred over individual assignment — ownership survives team changes.
+      ${noOwner > 0 ? `<br><strong style="color:var(--red)">${noOwner} flag${noOwner>1?'s':''} have no maintainer at all.</strong>` : ''}
+    </p>`;
+}
+
+// Layer 2 — Application
+function renderLayer2(apps, statuses, activeFlags, projectKey) {
+  const { statusesError, envKey, flags } = G;
+
+  if (statusesError) {
+    document.getElementById('app-section').innerHTML = `
+      <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
+        <strong>Flag statuses API error:</strong> ${esc(statusesError)}<br>
+        Endpoint: <code>GET /api/v2/flag-statuses/${esc(projectKey)}/${esc(envKey)}</code>
+      </div>`;
+    return;
+  }
+
+  // --- Flag status breakdown (project + env scoped) ---
+  const groups = { active: [], inactive: [], launched: [], new: [] };
+  for (const s of statuses) {
+    const n = s._name;
+    if (groups[n]) groups[n].push(s);
+  }
+  const total = statuses.length || 1;
+  const statusColors  = { active: 'var(--blue)', launched: 'var(--lime-dark)', inactive: 'var(--orange)', new: 'var(--pink)' };
+  const statusLabels  = { active: 'Active', launched: 'Launched (100%)', inactive: 'Inactive', new: 'New — never evaluated' };
+  const statusDescs   = { active: 'SDK is calling this flag', launched: 'Fully rolled out', inactive: 'Not recently evaluated', new: 'Flag exists but SDK hasn\'t hit it' };
+
+  const summaryBars = Object.entries(groups).map(([name, items]) => {
+    const pct = statuses.length ? Math.round(items.length / statuses.length * 100) : 0;
+    return `<div class="bar-row">
+      <div style="display:flex;align-items:center;gap:7px;width:180px;flex-shrink:0">
+        <span class="status-dot" style="background:${statusColors[name]};flex-shrink:0"></span>
+        <span style="font-size:12px">${statusLabels[name]}</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${statusColors[name]}"></div></div>
+      <div class="bar-val">${items.length}<span style="color:var(--subtle);font-weight:400;margin-left:3px">(${pct}%)</span></div>
+    </div>`;
+  }).join('');
+
+  // --- Per-flag status table ---
+  // Build a map from flag key → status using the self link
+  const statusByKey = {};
+  for (const s of statuses) {
+    const href = s._links?.self?.href || '';
+    const key = href.split('/').pop();
+    if (key) statusByKey[key] = s;
+  }
+
+  const flagRows = activeFlags.map(f => {
+    const st = statusByKey[f.key];
+    const name = st?._name || 'unknown';
+    const last = st?._lastRequested ? timeAgo(st._lastRequested) : 'Never';
+    const badgeClass = name === 'active' ? 'bg-blue' : name === 'launched' ? 'bg-good' : name === 'new' ? 'bg-bad' : 'bg-warn';
+    return `<tr>
+      <td><strong style="font-size:12px">${esc(f.name || f.key)}</strong><br>
+        <code style="font-size:10px;color:var(--subtle)">${esc(f.key)}</code></td>
+      <td><span class="badge ${badgeClass}">${name}</span></td>
+      <td style="font-size:12px;color:var(--muted)">${last}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('app-section').innerHTML = `
+    <div class="two-col">
+      <div>
+        <div class="sub-hd">Evaluation Status Breakdown — ${esc(envKey)}</div>
+        ${statuses.length === 0
+          ? `<p style="font-size:13px;color:var(--muted)">No status data returned. The environment key <strong>${esc(envKey)}</strong> may not match any environment in this project.</p>`
+          : `<div class="bar-rows" style="gap:10px">${summaryBars}</div>`}
+        <div class="note" style="margin-top:14px">
+          <code>GET /api/v2/flag-statuses/${esc(projectKey)}/${esc(envKey)}</code><br>
+          ${statuses.length} flag status records returned.
+        </div>
+      </div>
+      <div>
+        <div class="sub-hd">Flags in this Project</div>
+        <table class="tbl">
+          <thead><tr><th>Flag</th><th>Status in ${esc(envKey)}</th><th>Last Evaluated</th></tr></thead>
+          <tbody>${flagRows || '<tr><td colspan="3" style="color:var(--subtle)">No flags found</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function timeAgo(iso) {
+  const diff = Date.now() - new Date(iso).getTime();
+  const m = Math.floor(diff / 60000);
+  if (m < 60)   return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24)   return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  return `${d}d ago`;
+}
+
+// Layer 3 — Engineer
+function renderLayer3(audit, teams, days, projectKey) {
+  const el = document.getElementById('engineer-section');
+  const { auditAll, auditError } = G;
+
+  const caveat = `
+    <div class="note" style="margin-top:16px">
+      <strong>What this shows:</strong> flag changes made by named members via the LD UI or personal API tokens,
+      filtered to resources in <strong>${esc(projectKey)}</strong>.<br>
+      <strong>What it misses:</strong> changes made via service tokens or MCP servers — those are attributed
+      to a token, not a person, and won't appear here. Treat absence as inconclusive, not inactive.
+      <br><br>Endpoint: <code>GET /api/v2/auditlog?after={timestampMs}&amp;limit=100</code>
+      — filtered client-side to <code>proj/${esc(projectKey)}</code> resources.
+    </div>`;
+
+  if (auditError) {
+    el.innerHTML = `
+      <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
+        <strong>Audit log error:</strong> ${esc(auditError)}<br><br>
+        URL attempted: <code>${esc(auditError.match(/URL: (.+)$/)?.[1] || BASE + '/auditlog?after=…&limit=20')}</code><br><br>
+        Check the browser DevTools → Network tab for the full request/response details.
+        Possible causes: API key lacks audit log access (needs Writer or higher), the timestamp parameter
+        is malformed, or a transient network error. Try opening the URL above directly in a new tab with
+        the API key as a query param to confirm: <code>?access-token=YOUR_KEY</code>
+      </div>`;
+    return;
+  }
+
+  if (!audit.length) {
+    const accountNote = (auditAll?.length)
+      ? `<br>The account-wide fetch returned <strong>${auditAll.length}</strong> entries but none matched <code>proj/${esc(projectKey)}</code> in their resource spec — changes may have been made via service token or the project key in the spec differs.`
+      : `<br>The account-wide fetch also returned 0 entries — the API key may lack the <code>reader</code> role, or no changes were made in this window.`;
+    el.innerHTML = `
+      <div class="note">
+        No member-attributed audit entries found for <strong>${esc(projectKey)}</strong> in the last <strong>${days} days</strong>.
+        ${accountNote}
+      </div>
+      ${caveat}`;
+    return;
+  }
+
+  // Roll up by member and team
+  const memberCount = {};
+  const memberNames = {};
+  const teamCount   = {};
+
+  for (const e of audit) {
+    const mid = e.member?._id;
+    if (mid) {
+      memberCount[mid] = (memberCount[mid] || 0) + 1;
+      memberNames[mid] = e.member?.email || `${e.member?.firstName || ''} ${e.member?.lastName || ''}`.trim() || mid;
+      for (const t of (e.member?.teams || [])) {
+        const tk = t.key || t;
+        teamCount[tk] = (teamCount[tk] || 0) + 1;
+      }
+    }
+  }
+
+  const teamNameMap = {};
+  for (const t of teams) teamNameMap[t.key] = t.name || t.key;
+
+  const byTeam = Object.entries(teamCount)
+    .map(([k, c]) => ({ name: teamNameMap[k] || k, count: c }))
+    .sort((a, b) => b.count - a.count).slice(0, 10);
+
+  const byMember = Object.entries(memberCount)
+    .map(([k, c]) => ({ name: memberNames[k], count: c }))
+    .sort((a, b) => b.count - a.count).slice(0, 8);
+
+  const maxT = byTeam[0]?.count || 1;
+  const maxM = byMember[0]?.count || 1;
+
+  const teamChart = byTeam.length
+    ? byTeam.map(t => barRow(esc(t.name), t.count/maxT*100, `${t.count}`)).join('')
+    : '<p style="color:var(--subtle);font-size:13px">No team-attributed entries — members may not have team assignments in LD.</p>';
+
+  const memberChart = byMember.length
+    ? byMember.map(m => barRow(esc(m.name), m.count/maxM*100, `${m.count}`, 'var(--blue)')).join('')
+    : '';
+
+  el.innerHTML = `
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">
+      <strong>${audit.length}</strong> member-attributed entr${audit.length!==1?'ies':'y'} for <strong>${esc(projectKey)}</strong> in last ${days} days
+      (${(auditAll?.length||0) - audit.length} service-token/other entries excluded).
+    </p>
+    <div class="two-col">
+      <div>
+        <div class="sub-hd">Changes by Team (last ${days}d)</div>
+        <div class="bar-rows">${teamChart}</div>
+      </div>
+      <div>
+        <div class="sub-hd">Top Contributors — individual context only</div>
+        <div class="bar-rows">${memberChart}</div>
+      </div>
+    </div>
+    ${caveat}`;
+}
+
+// Hygiene
+function renderHygiene(activeFlags, allFlags) {
+  const noMaintainer  = activeFlags.filter(f => !f.maintainerId && !f.maintainerTeamKey).length;
+  const noDescription = activeFlags.filter(f => !f.description || !f.description.trim()).length;
+  const deprecated    = allFlags.filter(f => f.deprecated).length;
+  const archived      = allFlags.filter(f => f.archived).length;
+  const readyArchive  = allFlags.filter(f => f.readyToArchive === true).length;
+  const newFlags      = activeFlags.filter(f => {
+    const d = f.creationDate || f._creationDate;
+    return d && Date.now() - new Date(d).getTime() < 7 * 86400000;
+  }).length;
+
+  const noMaintPct = activeFlags.length ? Math.round(noMaintainer / activeFlags.length * 100) : 0;
+  const noDescPct  = activeFlags.length ? Math.round(noDescription / activeFlags.length * 100) : 0;
+
+  document.getElementById('hygiene-section').innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-box ${noMaintainer===0?'s-good':noMaintPct<20?'s-warn':'s-bad'}">
+        <div class="stat-num">${noMaintainer}</div>
+        <div class="stat-desc">No Maintainer</div>
+      </div>
+      <div class="stat-box ${noDescription===0?'s-good':noDescPct<30?'s-warn':'s-bad'}">
+        <div class="stat-num">${noDescription}</div>
+        <div class="stat-desc">No Description</div>
+      </div>
+      <div class="stat-box ${(readyArchive+deprecated)===0?'s-good':'s-warn'}">
+        <div class="stat-num">${readyArchive || deprecated || 0}</div>
+        <div class="stat-desc">Archive Candidates</div>
+      </div>
+    </div>
+    <div class="two-col">
+      <div>
+        <div class="sub-hd">Issues to Action</div>
+        <table class="tbl">
+          <thead><tr><th>Issue</th><th>Count</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td>No team maintainer</td><td>${noMaintainer}</td>
+              <td><span class="badge ${noMaintainer===0?'bg-good':'bg-bad'}">${noMaintainer===0?'Clean':'Assign teams'}</span></td></tr>
+            <tr><td>No description</td><td>${noDescription}</td>
+              <td><span class="badge ${noDescription<5?'bg-good':'bg-warn'}">Add descriptions</span></td></tr>
+            <tr><td>Deprecated / archive-ready</td><td>${readyArchive || deprecated}</td>
+              <td><span class="badge bg-warn">Review &amp; archive</span></td></tr>
+            <tr><td>Already archived</td><td>${archived}</td>
+              <td><span class="badge bg-muted">No action needed</span></td></tr>
+            <tr><td>New flags (last 7d)</td><td>${newFlags}</td>
+              <td><span class="badge bg-blue">Monitor</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <div class="sub-hd">Flag Health Summary</div>
+        <div class="bar-rows">
+          ${barRow('Has maintainer', activeFlags.length ? Math.round((activeFlags.length-noMaintainer)/activeFlags.length*100) : 0, `${activeFlags.length ? Math.round((activeFlags.length-noMaintainer)/activeFlags.length*100) : 0}%`, 'var(--green)')}
+          ${barRow('Has description', activeFlags.length ? Math.round((activeFlags.length-noDescription)/activeFlags.length*100) : 0, `${activeFlags.length ? Math.round((activeFlags.length-noDescription)/activeFlags.length*100) : 0}%`, 'var(--blue)')}
+          ${barRow('Actively evaluated', document.getElementById('kpi-adoption').textContent.replace('%',''), document.getElementById('kpi-adoption').textContent, 'var(--amber)')}
+        </div>
+        <div class="note" style="margin-top:12px">
+          For full archive readiness, the flags API supports <code>?expand=archiveChecks</code> —
+          adds <code>readyToArchive</code> and <code>readyForCodeRemoval</code> per flag.
+        </div>
+      </div>
+    </div>`;
+}
+
+// API Docs
+function renderApiDocs() {
+  const { projectKey, envKey, days } = G;
+  const after = Date.now() - days * 86400000;
+
+  const docs = [
+    {
+      title: 'List all projects',
+      layer: 'Layer 1',
+      purpose: 'Retrieve every project in the account. Used for the Active Projects KPI card.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/projects?limit=200" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].key, items[].name, items[].environments — project keys and display names'
+    },
+    {
+      title: 'List flags for a project',
+      layer: 'Layer 1 + Hygiene',
+      purpose: 'Full flag inventory. Drives ownership chart, unmaintained flag count, and all hygiene metrics. Use offset/limit to page through large projects.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/flags/${projectKey}?limit=200&offset=0" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].key, items[].name, items[].maintainerTeamKey, items[].maintainerId, items[].description, items[].archived, items[].deprecated, items[].creationDate'
+    },
+    {
+      title: 'Flags scoped to a team',
+      layer: 'Layer 1',
+      purpose: 'Filter flag list server-side by team maintainer. More efficient than fetching all flags when you only need one team\'s view.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/flags/${projectKey}?filter=maintainerTeamKey:my-team&env=${envKey}" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'Same schema as full flag list, filtered to flags maintained by the specified team'
+    },
+    {
+      title: 'Flag statuses (evaluation activity)',
+      layer: 'Layer 2',
+      purpose: 'The primary adoption signal. Shows which flags are actively being evaluated in production. Powers the Adoption Rate KPI.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/flag-statuses/${projectKey}/${envKey}" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].default.name (active | inactive | launched | new), items[].default.lastRequested — last evaluation timestamp'
+    },
+    {
+      title: 'List registered applications',
+      layer: 'Layer 2',
+      purpose: 'Account-wide list of applications that have registered via applicationId in the SDK init. NOT project-scoped — filter client-side by key if needed.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/applications" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].key, items[].name, items[].kind (server | mobile | client), items[].maintainer'
+    },
+    {
+      title: 'Application versions in use',
+      layer: 'Layer 2',
+      purpose: 'SDK versions seen for a specific application. Requires applicationVersion in SDK init alongside applicationId.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/applications/{appKey}/versions" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].version, items[].creationDate, items[].sdkLibrary, items[].sdkVersion'
+    },
+    {
+      title: 'List teams',
+      layer: 'Layer 1 + Layer 3',
+      purpose: 'All teams in the account. Used to build the ownership chart and name-lookup for audit log attribution.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/teams?limit=100" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].key, items[].name, items[].memberCount, items[].projectCount'
+    },
+    {
+      title: 'Team detail with members and projects',
+      layer: 'Layer 3',
+      purpose: 'Fetch one team\'s full roster and project associations. Use for manager-level views and ownership validation.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/teams/my-team?expand=members,projects" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'key, name, members[].email, members[].firstName, projects[].key'
+    },
+    {
+      title: 'Audit log — account-wide, filter client-side by project',
+      layer: 'Layer 3',
+      purpose: 'Fetch account-wide, filter client-side by target.resources containing proj/{key}. Note: spec=proj/{key} is NOT a valid server-side filter — only spec=team/{key} and spec=member/{id} are supported. Max limit is 20 per page; paginate via _links.next.href in the response.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/auditlog?after=${after}&limit=20" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].date, items[].member._id, items[].member.email, items[].member.teams[], items[].target.resources[] (contains the proj/{key} resource spec for filtering), items[].kind'
+    },
+    {
+      title: 'Audit log — scoped to a team',
+      layer: 'Layer 3',
+      purpose: 'Filter audit entries to actions taken by members of a specific team. Use spec=team/{teamKey} for manager views.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/auditlog?spec=team%2Fmy-team&after=${after}" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'Same schema as account-wide audit, filtered to the team\'s member actions'
+    },
+    {
+      title: 'Audit log — scoped to a member',
+      layer: 'Layer 3',
+      purpose: 'Individual activity for context only (supporting signal, not primary metric).',
+      curl: `curl "https://app.launchdarkly.com/api/v2/auditlog?spec=member%2F{memberId}&after=${after}" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].date, items[].description, items[].kind — chronological activity for that member'
+    },
+    {
+      title: 'Flags with archive readiness',
+      layer: 'Hygiene',
+      purpose: 'Expands each flag with readyToArchive and readyForCodeRemoval signals. Flags marked ready can be cleaned up to reduce noise.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/flags/${projectKey}?expand=archiveChecks&limit=200" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[].readyToArchive (bool), items[].readyForCodeRemoval (bool) — cleanup signals per flag'
+    },
+    {
+      title: 'Member list',
+      layer: 'Layer 3',
+      purpose: 'Full member roster. Use to cross-reference member IDs in audit log entries and verify team assignments.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/members?limit=100" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'items[]._id, items[].email, items[].firstName, items[].lastName, items[].teams[].key'
+    }
+  ];
+
+  document.getElementById('api-body').innerHTML = docs.map(d => `
+    <div class="api-entry">
+      <div class="api-entry-hd">
+        <h4>${esc(d.title)}</h4>
+        <span class="api-layer-chip">${esc(d.layer)}</span>
+      </div>
+      <div class="purpose">${esc(d.purpose)}</div>
+      <div class="api-code-wrap">
+        <pre id="curl-${slugify(d.title)}">${esc(d.curl)}</pre>
+        <button class="copy-btn" onclick="copyCurl('curl-${slugify(d.title)}', this)">Copy</button>
+      </div>
+      <div class="fields"><strong>Key response fields:</strong> ${esc(d.fields)}</div>
+    </div>`).join('');
+}
+
+// ── Utilities ──────────────────────────────────────────────────────────────
+
+function barRow(label, pct, valText, color = 'var(--amber)') {
+  const w = Math.max(0, Math.min(100, Math.round(parseFloat(pct) || 0)));
+  return `<div class="bar-row">
+    <div class="bar-lbl">${label}</div>
+    <div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${color}"></div></div>
+    <div class="bar-val">${valText}</div>
+  </div>`;
+}
+
+function toggleDocs(btn) {
+  const body = document.getElementById('api-body');
+  body.classList.toggle('open');
+  const arrow = btn.querySelector('span:last-child');
+  arrow.textContent = body.classList.contains('open') ? '▲' : '▼';
+}
+
+function copyCurl(id, btn) {
+  const text = document.getElementById(id).textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+  });
+}
+
+function setLoading(active, msg) {
+  document.getElementById('spinner').classList.toggle('active', active);
+  document.getElementById('statusMsg').textContent = msg;
+  document.getElementById('loadBtn').disabled = active;
+  document.getElementById('loadBtn').textContent = active ? 'Loading…' : 'Load Dashboard';
+}
+
+function showError(msg) {
+  const el = document.getElementById('errorBar');
+  el.textContent = msg;
+  el.style.display = msg ? 'block' : 'none';
+}
+
+function setError(msg) { showError(msg); }
+function set(id, val) { document.getElementById(id).textContent = val; }
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function slugify(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g,'-'); }
+
+// Enter on API key field → connect; Enter on dropdowns → load
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'apiKey') { connectToLD(); }
+  else if (e.target.tagName === 'SELECT' && e.target.id !== 'projectKey') { loadDashboard(); }
+});
+</script>
+</body>
+</html>

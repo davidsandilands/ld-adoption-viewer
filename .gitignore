@@ -1,0 +1,9 @@
+# Reference materials — kept locally for context but not shipped
+Pandora_LD_Mandate_Visibility.pptx
+image (1).png
+
+# Local Claude settings
+.claude/settings.local.json
+
+# OS noise
+.DS_Store

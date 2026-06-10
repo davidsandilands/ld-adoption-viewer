@@ -1,0 +1,125 @@
+# LaunchDarkly Adoption Dashboard
+
+## What this project is
+
+A single-file HTML dashboard (`index.html`) that calls the LaunchDarkly REST API v2 directly from the browser and visualises LD adoption across three visibility layers: Team & Area, Application, and Engineer Activity. The layer model was inspired by the LD mandate visibility approach piloted at Pandora (deck kept in repo root as `Pandora_LD_Mandate_Visibility.pptx` for reference, gitignored), but the tool itself is generic — any LD account can connect and load their data. It serves two purposes:
+1. A working adoption monitoring tool for any LD-using org
+2. A validated, tested reference for LD API calls with real examples
+
+Run locally with `python3 -m http.server 8743` then open `http://localhost:8743`, or host on GitHub Pages (no build step needed).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `index.html` | The dashboard — single file, zero dependencies, LD Brand v3 styled |
+| `README.md` | API documentation, cURL examples, SDK setup guide |
+| `CLAUDE.md` | This file — project context for Claude Code sessions |
+| `Pandora_LD_Mandate_Visibility.pptx` | Reference inspiration — original mandate visibility deck (gitignored, kept locally only) |
+| `image (1).png` | Reference inspiration — screenshot of original adoption dashboard the visual style draws from (gitignored, kept locally only) |
+| `.claude/launch.json` | Preview server config — `python3 -m http.server 8743` |
+
+## Architecture
+
+Single-file static HTML. No framework, no build, no dependencies. All API calls made client-side via `fetch()` using the user's API key entered at runtime. Pagination handled via `ldAll()` (offset-based, limit=100) for most endpoints and `ldAuditPages()` (cursor-based via `_links.next`, limit=20) for the audit log.
+
+## Dashboard structure
+
+1. **Config panel** — API key → Connect (fetches projects dropdown) → select project → environment auto-populates → Load Dashboard
+2. **Account context strip** — account-wide counts (projects, apps, teams) clearly labelled so they're not confused with project-scoped data
+3. **KPI cards** (all project-scoped) — Total Flags · Evaluated in Env · Adoption Rate · Flag Health %
+4. **Layer 1: Team & Area** — flag ownership bar chart by team, ownership health stats
+5. **Layer 2: Application** — flag evaluation status breakdown (active/launched/inactive/new) + per-flag status table
+6. **Layer 3: Engineer Activity** — audit log rolled up by team and member (project-filtered client-side)
+7. **Hygiene** — flags missing maintainer, description, archive candidates
+8. **API Reference panel** — expandable, all 13 API calls with copy-ready cURL
+
+## LD Brand v3 applied
+
+- **Colors**: LD Black `#191919`, LD Blue `#405BFF`, LD Cyan `#3DD6F5`, LD Lime Dark `#ADD300`, LD Orange `#FF9D29`, LD Pink `#FF35A2`, Gray 01 `#F8F8F8`
+- **Fonts**: Sora (headings/KPI values, loaded from Google Fonts), Inter (body)
+- **70/20/10 ratio**: LD Black + Gray dominates, Blue as primary accent, other colors sparingly
+- **Patterns**: dot-grid background on dashboard header (`radial-gradient` at 22px spacing)
+- **Pennant**: CSS `clip-path` flag shape in LD Blue used as logo mark
+
+---
+
+## Confirmed API errors from the original slide deck
+
+These were discovered by building and testing against the real LD API. Feed back to whoever authored the slides.
+
+### 1. Applications endpoint — wrong path (Slides 5 & 7)
+- **Slides showed**: `GET /api/v2/projects/{projectKey}/applications`
+- **Correct**: `GET /api/v2/applications` (account-level, not project-scoped)
+- The project-scoped path returns 404. Applications are global to the account.
+- Same issue for versions: `/api/v2/projects/{key}/applications/{appKey}/versions` → `/api/v2/applications/{appKey}/versions`
+
+### 2. `limit=200` causes 400 errors on multiple endpoints
+- **Slides showed**: `limit=200` throughout
+- **Reality**: Different endpoints have different caps:
+  - Most endpoints (flags, teams, members, projects): max `limit=100`
+  - Audit log: max `limit=20`
+  - Anything over the cap returns `400 "limit must be less than or equal to N"`
+- **Fix**: Use `limit=100` with `offset` pagination for most endpoints; `limit=20` with cursor pagination for audit log
+
+### 3. `spec=proj/{key}` is not a valid audit log filter
+- **Slides showed**: implied project-level scoping was possible
+- **Reality**: The audit log `spec` parameter only supports:
+  - `spec=team/{teamKey}` — team-scoped
+  - `spec=member/{memberId}` — member-scoped
+  - No project-level spec filter exists
+- **Fix**: Fetch account-wide and filter client-side by checking `target.resources[]` for entries containing `proj/{projectKey}`
+
+### 4. Audit log uses cursor pagination, not offset
+- **Slides showed/implied**: standard `limit`/`offset` pagination
+- **Reality**: Audit log paginates via `_links.next.href` in the response — follow the cursor link, do not use `offset`
+
+### 5. Flag statuses response format (unconfirmed)
+- Expected `items[].default.name` based on docs, but seeing all-zero counts in practice
+- Code now normalises both `s.default?.name` and `s.name` (top-level) to handle either format
+- Needs confirmation of actual schema against a project with known evaluated flags
+
+---
+
+## Known limitations of the browser-based approach
+
+- **Audit log CORS**: The audit log endpoint (`GET /api/v2/auditlog`) has shown intermittent "Failed to fetch" errors from browser context. Standard `Authorization` header auth is used (same as all other calls). If it fails in a given session, reload and retry — it appears to be transient rather than structural.
+- **`?access-token=` query param auth does not work** for the API key type used here — returns `401 "Invalid account ID header"`. Use `Authorization` header only.
+- **Service token / MCP activity invisible**: Changes made via service tokens, CI pipelines, or MCP servers are attributed to a token not a person and won't appear in member-based audit rollups. Absence of activity in Layer 3 should be treated as inconclusive.
+
+---
+
+## Key JS functions
+
+| Function | Purpose |
+|---|---|
+| `connectToLD()` | Fetches projects list, populates dropdown |
+| `onProjectSelected()` | Fetches environments for selected project |
+| `loadDashboard()` | Orchestrates all API calls, populates `G` state |
+| `render()` | Dispatches to all render functions, populates KPIs and account strip |
+| `ldAll(path)` | Paginated GET using limit=100 + offset |
+| `ldAuditPages(path, maxPages)` | Cursor-paginated GET for audit log (limit=20, follows `_links.next`) |
+| `renderLayer1()` | Team ownership chart + health stats |
+| `renderLayer2()` | Flag evaluation status breakdown + per-flag table |
+| `renderLayer3()` | Audit log activity by team and member |
+| `renderHygiene()` | Flag health — maintainer, description, archive readiness |
+| `renderApiDocs()` | Builds the expandable API reference panel |
+
+## Global state (`G`)
+
+```
+G.apiKey          — LD API key
+G.projectKey      — selected project key
+G.envKey          — selected environment key
+G.days            — activity window (30/60/90)
+G.projects        — all projects (account-wide)
+G.flags           — all flags for selected project
+G.statuses        — flag evaluation statuses (project+env scoped)
+G.apps            — registered applications (account-wide)
+G.teams           — all teams (account-wide)
+G.audit           — audit entries filtered to selected project
+G.auditAll        — all audit entries fetched (unfiltered)
+G.statusesError   — error message if flag statuses call failed
+G.appsError       — error message if applications call failed
+G.auditError      — error message if audit log call failed
+```
