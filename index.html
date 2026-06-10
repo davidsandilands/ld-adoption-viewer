@@ -667,16 +667,28 @@ async function ld(path) {
 }
 
 // Audit log uses cursor pagination via _links.next, max limit=20 per page.
-async function ldAuditPages(firstPath, maxPages = 5) {
-  let all = [], path = firstPath, page = 0;
+// _links.next.href is path-relative and includes /api/v2 (e.g. "/api/v2/auditlog?…"),
+// so we strip both the host (if present) and the /api/v2 prefix before re-calling ld(),
+// which prepends BASE again. Without the second strip the URL becomes /api/v2/api/v2/…
+// which hits LD's web-app 404 page (no CORS headers) → browser reports "Failed to fetch".
+async function ldAuditPages(firstPath, maxPages = 50, onProgress) {
+  let all = [], path = firstPath, page = 0, partialError = null;
   while (path && page < maxPages) {
-    const d = await ld(path);
-    all = all.concat(d.items || []);
-    const next = d._links?.next?.href;
-    path = next ? next.replace('https://app.launchdarkly.com', '') : null;
+    try {
+      const d = await ld(path);
+      all = all.concat(d.items || []);
+      const next = d._links?.next?.href;
+      path = next
+        ? next.replace(/^https:\/\/app\.launchdarkly\.com/, '').replace(/^\/api\/v2/, '')
+        : null;
+    } catch (e) {
+      partialError = `${e.message} | failing URL: ${BASE}${path}`;
+      break;
+    }
     page++;
+    if (onProgress) onProgress(page, all.length, !!path);
   }
-  return all;
+  return { items: all, partialError, hitCap: !!path };
 }
 
 async function ldAll(path, key = 'items') {
@@ -821,22 +833,41 @@ async function loadDashboard() {
     G.auditError = null;
     try {
       const after = Date.now() - days * 86400000;
-      // Audit log max limit=20 per page; uses _links.next cursor pagination (not offset).
-      // spec=proj/{key} is not a valid server-side filter — fetch account-wide and filter client-side.
-      // Service token / MCP changes will not appear as member activity regardless of filter.
-      const auditPath = `/auditlog?after=${after}&limit=20`;
-      const allEntries = await ldAuditPages(auditPath, 5);
-      G.auditAll = allEntries;
-      G.audit = allEntries.filter(e => {
-        const resources = e.target?.resources || (e.spec ? [e.spec] : []);
-        return resources.some(r => r.includes(`proj/${projectKey}`));
+      // Project-scoped via server-side resource-glob spec. LD's audit log accepts
+      // glob wildcards on path segments (e.g. proj/<key>:env/*:flag/*) — vastly more
+      // efficient than fetching account-wide and filtering client-side. Multi-value
+      // spec is not supported (spec=a,b returns 400), so we issue one call per
+      // resource family in parallel and merge by entry _id.
+      const specs = [
+        `proj/${projectKey}:env/*:flag/*`,     // flag changes — primary activity signal
+        `proj/${projectKey}:env/*:segment/*`,  // segment changes
+        `proj/${projectKey}`,                  // project entity-level (settings, env edits)
+      ];
+      let totalSoFar = 0;
+      const results = await Promise.all(specs.map(spec => {
+        const p = `/auditlog?after=${after}&limit=20&spec=${encodeURIComponent(spec)}`;
+        return ldAuditPages(p, 20, (page, count) => {
+          totalSoFar += count;  // approximate; runs in parallel
+          setLoading(true, `Loading audit log…`);
+        });
+      }));
+      const seen = new Set();
+      G.audit = results.flatMap(r => r.items).filter(e => {
+        if (!e._id || seen.has(e._id)) return false;
+        seen.add(e._id);
+        return true;
       });
+      G.auditAll = G.audit;  // server already scoped; same set
+      const errs = results.map(r => r.partialError).filter(Boolean);
+      if (errs.length) G.auditError = errs.join(' | ');
+      else if (results.some(r => r.hitCap)) {
+        G.auditError = `Page cap (20 × 20 = 400) hit on one or more spec streams; older entries within the ${days}-day window may be missing.`;
+      }
     } catch(e) {
-      const auditPath = `/auditlog?after=${Date.now() - days*86400000}&limit=20`;
-      G.auditError = `${e.message} | URL: ${BASE}${auditPath}`;
+      G.auditError = `${e.message} | URL: ${BASE}/auditlog?after=${Date.now() - days*86400000}&limit=20&spec=…`;
     }
 
-    setLoading(false, `Loaded ${G.flags.length} flags · ${G.statuses.length} statuses · ${G.apps.length} apps · ${G.audit.length} project audit entries (${G.auditAll?.length || 0} account-wide)${G.statusesError ? ' ⚠ statuses error' : ''}`);
+    setLoading(false, `Loaded ${G.flags.length} flags · ${G.statuses.length} statuses · ${G.apps.length} apps · ${G.audit.length} project audit entries${G.statusesError ? ' ⚠ statuses error' : ''}`);
     render();
   } catch(e) {
     setLoading(false, '');
@@ -1036,35 +1067,31 @@ function renderLayer3(audit, teams, days, projectKey) {
 
   const caveat = `
     <div class="note" style="margin-top:16px">
-      <strong>What this shows:</strong> flag changes made by named members via the LD UI or personal API tokens,
-      filtered to resources in <strong>${esc(projectKey)}</strong>.<br>
+      <strong>What this shows:</strong> flag, segment, and project-level changes made by named members via the LD UI or personal API tokens, scoped to <strong>${esc(projectKey)}</strong>.<br>
       <strong>What it misses:</strong> changes made via service tokens or MCP servers — those are attributed
-      to a token, not a person, and won't appear here. Treat absence as inconclusive, not inactive.
-      <br><br>Endpoint: <code>GET /api/v2/auditlog?after={timestampMs}&amp;limit=100</code>
-      — filtered client-side to <code>proj/${esc(projectKey)}</code> resources.
+      to a token, not a person, and won't appear in the per-member rollup. Treat absence as inconclusive, not inactive.
+      <br><br>Endpoint: <code>GET /api/v2/auditlog?after={ms}&amp;limit=20&amp;spec=proj/${esc(projectKey)}:env/*:flag/*</code>
+      (three parallel calls: flag, segment, project entity).
     </div>`;
 
-  if (auditError) {
-    el.innerHTML = `
-      <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
-        <strong>Audit log error:</strong> ${esc(auditError)}<br><br>
-        URL attempted: <code>${esc(auditError.match(/URL: (.+)$/)?.[1] || BASE + '/auditlog?after=…&limit=20')}</code><br><br>
-        Check the browser DevTools → Network tab for the full request/response details.
-        Possible causes: API key lacks audit log access (needs Writer or higher), the timestamp parameter
-        is malformed, or a transient network error. Try opening the URL above directly in a new tab with
-        the API key as a query param to confirm: <code>?access-token=YOUR_KEY</code>
-      </div>`;
+  const errorBanner = auditError ? `
+    <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark);margin-bottom:16px">
+      <strong>Audit log partial fetch:</strong> ${esc(auditError)}<br>
+      ${(auditAll?.length) ? `Showing the <strong>${auditAll.length}</strong> entries collected before the failure.` : 'No entries were collected.'}
+      Reload to retry.
+    </div>` : '';
+
+  if (auditError && !auditAll?.length) {
+    el.innerHTML = errorBanner;
     return;
   }
 
   if (!audit.length) {
-    const accountNote = (auditAll?.length)
-      ? `<br>The account-wide fetch returned <strong>${auditAll.length}</strong> entries but none matched <code>proj/${esc(projectKey)}</code> in their resource spec — changes may have been made via service token or the project key in the spec differs.`
-      : `<br>The account-wide fetch also returned 0 entries — the API key may lack the <code>reader</code> role, or no changes were made in this window.`;
     el.innerHTML = `
+      ${errorBanner}
       <div class="note">
-        No member-attributed audit entries found for <strong>${esc(projectKey)}</strong> in the last <strong>${days} days</strong>.
-        ${accountNote}
+        No audit entries found for <strong>${esc(projectKey)}</strong> in the last <strong>${days} days</strong> across flag, segment, and project-level scopes.
+        <br>Either no changes were made in this window, or all changes were made via service tokens / MCP (no member attribution).
       </div>
       ${caveat}`;
     return;
@@ -1109,10 +1136,12 @@ function renderLayer3(audit, teams, days, projectKey) {
     ? byMember.map(m => barRow(esc(m.name), m.count/maxM*100, `${m.count}`, 'var(--blue)')).join('')
     : '';
 
+  const memberAttributed = audit.filter(e => e.member?._id).length;
+  const serviceTokenCount = audit.length - memberAttributed;
   el.innerHTML = `
+    ${errorBanner}
     <p style="font-size:12px;color:var(--muted);margin-bottom:16px">
-      <strong>${audit.length}</strong> member-attributed entr${audit.length!==1?'ies':'y'} for <strong>${esc(projectKey)}</strong> in last ${days} days
-      (${(auditAll?.length||0) - audit.length} service-token/other entries excluded).
+      <strong>${memberAttributed}</strong> member-attributed entr${memberAttributed!==1?'ies':'y'} for <strong>${esc(projectKey)}</strong> in last ${days} days${serviceTokenCount ? ` · <strong>${serviceTokenCount}</strong> via service token / API (no member attribution)` : ''}.
     </p>
     <div class="two-col">
       <div>
@@ -1262,12 +1291,14 @@ function renderApiDocs() {
       fields: 'key, name, members[].email, members[].firstName, projects[].key'
     },
     {
-      title: 'Audit log — account-wide, filter client-side by project',
+      title: 'Audit log — project-scoped via resource glob',
       layer: 'Layer 3',
-      purpose: 'Fetch account-wide, filter client-side by target.resources containing proj/{key}. Note: spec=proj/{key} is NOT a valid server-side filter — only spec=team/{key} and spec=member/{id} are supported. Max limit is 20 per page; paginate via _links.next.href in the response.',
-      curl: `curl "https://app.launchdarkly.com/api/v2/auditlog?after=${after}&limit=20" \\
-  -H "Authorization: $LD_API_KEY"`,
-      fields: 'items[].date, items[].member._id, items[].member.email, items[].member.teams[], items[].target.resources[] (contains the proj/{key} resource spec for filtering), items[].kind'
+      purpose: 'The spec parameter accepts resource paths with glob wildcards on segments. Issue three calls in parallel (flag/*, segment/*, project entity) and merge by entry _id. ~28× faster than fetching account-wide and filtering client-side. Max limit is 20 per page; paginate via _links.next.href.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/auditlog?after=${after}&limit=20&spec=proj%2F${projectKey}%3Aenv%2F%2A%3Aflag%2F%2A" \\
+  -H "Authorization: $LD_API_KEY"
+# Then also: spec=proj/${projectKey}:env/*:segment/*  and  spec=proj/${projectKey}
+# (Multi-value spec like spec=a,b returns 400 — must be separate calls.)`,
+      fields: 'items[].date, items[].member._id, items[].member.email, items[].member.teams[], items[].target.resources[], items[].kind'
     },
     {
       title: 'Audit log — scoped to a team',

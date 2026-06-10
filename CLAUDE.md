@@ -30,7 +30,7 @@ Single-file static HTML. No framework, no build, no dependencies. All API calls 
 3. **KPI cards** (all project-scoped) — Total Flags · Evaluated in Env · Adoption Rate · Flag Health %
 4. **Layer 1: Team & Area** — flag ownership bar chart by team, ownership health stats
 5. **Layer 2: Application** — flag evaluation status breakdown (active/launched/inactive/new) + per-flag status table
-6. **Layer 3: Engineer Activity** — audit log rolled up by team and member (project-filtered client-side)
+6. **Layer 3: Engineer Activity** — audit log rolled up by team and member (project-scoped server-side via three parallel `spec=` calls: flag/*, segment/*, project)
 7. **Hygiene** — flags missing maintainer, description, archive candidates
 8. **API Reference panel** — expandable, all 13 API calls with copy-ready cURL
 
@@ -62,13 +62,17 @@ These were discovered by building and testing against the real LD API. Feed back
   - Anything over the cap returns `400 "limit must be less than or equal to N"`
 - **Fix**: Use `limit=100` with `offset` pagination for most endpoints; `limit=20` with cursor pagination for audit log
 
-### 3. `spec=proj/{key}` is not a valid audit log filter
-- **Slides showed**: implied project-level scoping was possible
-- **Reality**: The audit log `spec` parameter only supports:
-  - `spec=team/{teamKey}` — team-scoped
-  - `spec=member/{memberId}` — member-scoped
-  - No project-level spec filter exists
-- **Fix**: Fetch account-wide and filter client-side by checking `target.resources[]` for entries containing `proj/{projectKey}`
+### 3. Audit log `spec` filter — what actually works
+- Originally documented (incorrectly): "no project-level spec filter exists; fetch account-wide and filter client-side". This is wrong.
+- **Reality**: `spec` accepts resource-path strings with **glob wildcards on path segments**. Confirmed via curl:
+  - `spec=proj/{key}:env/*:flag/*` → all flag changes in the project across envs ✓
+  - `spec=proj/{key}:env/*:segment/*` → all segment changes in the project ✓
+  - `spec=proj/{key}` → project entity-level changes only (settings, env edits) ✓
+  - `spec=team/{teamKey}`, `spec=member/{memberId}` ✓
+  - `spec=proj/{key}:*` and `spec=proj/{key}:**` → 0 results (single/double star only works on whole segments, not as suffix)
+  - `spec=a,b` (multiple values) → 400
+  - `POST /auditlog` with JSON body filter → 400
+- **Fix**: issue one call per resource family in parallel (`Promise.all`) and merge/dedupe by entry `_id`. ~28× speedup over the old account-wide+client-filter approach (1.4 s vs 40 s for a single project on a busy account).
 
 ### 4. Audit log uses cursor pagination, not offset
 - **Slides showed/implied**: standard `limit`/`offset` pagination
@@ -83,7 +87,8 @@ These were discovered by building and testing against the real LD API. Feed back
 
 ## Known limitations of the browser-based approach
 
-- **Audit log CORS**: The audit log endpoint (`GET /api/v2/auditlog`) has shown intermittent "Failed to fetch" errors from browser context. Standard `Authorization` header auth is used (same as all other calls). If it fails in a given session, reload and retry — it appears to be transient rather than structural.
+- **Audit log cursor pagination**: `_links.next.href` in the audit log response is path-relative and already includes the `/api/v2` prefix (e.g. `/api/v2/auditlog?after=…&before=…&limit=20`). The cursor follower in `ldAuditPages` must strip both the host AND `/api/v2` before re-calling `ld()` — otherwise the URL becomes `/api/v2/api/v2/auditlog?…`, which hits LD's web-app 404 handler (no CORS headers) and the browser reports `TypeError: Failed to fetch`. CORS is *not* the issue; the endpoint serves `Access-Control-Allow-Origin: *` correctly when the URL is well-formed.
+- **Audit log page cap**: Each project-scoped spec stream in `ldAuditPages` is capped at 20 pages × 20 entries = 400 entries. The three streams (flag, segment, project) run in parallel via `Promise.all` and merge. Typical project: 1–2 pages per stream, ~1–2 s total. If any stream's `hitCap` is true, `G.auditError` notes older entries may be missing — shorten the time window.
 - **`?access-token=` query param auth does not work** for the API key type used here — returns `401 "Invalid account ID header"`. Use `Authorization` header only.
 - **Service token / MCP activity invisible**: Changes made via service tokens, CI pipelines, or MCP servers are attributed to a token not a person and won't appear in member-based audit rollups. Absence of activity in Layer 3 should be treated as inconclusive.
 
@@ -117,8 +122,8 @@ G.flags           — all flags for selected project
 G.statuses        — flag evaluation statuses (project+env scoped)
 G.apps            — registered applications (account-wide)
 G.teams           — all teams (account-wide)
-G.audit           — audit entries filtered to selected project
-G.auditAll        — all audit entries fetched (unfiltered)
+G.audit           — audit entries for selected project (server-side scoped via spec= glob; merged from flag/*, segment/*, and project entity streams)
+G.auditAll        — alias for G.audit (kept for backward compat with renderer; same set since scoping is now server-side)
 G.statusesError   — error message if flag statuses call failed
 G.appsError       — error message if applications call failed
 G.auditError      — error message if audit log call failed
