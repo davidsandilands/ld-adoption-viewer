@@ -613,7 +613,7 @@ select:disabled { opacity: .45; cursor: not-allowed; }
     <div class="section-hd">
       <span class="layer-chip">Layer 2</span>
       <h2>Application</h2>
-      <span class="section-sub">Where flags actually evaluate at runtime</span>
+      <span class="section-sub">Registered applications and where flags evaluate</span>
     </div>
     <div class="section-bd" id="app-section"></div>
   </div>
@@ -822,6 +822,23 @@ async function loadDashboard() {
     G.appsError = null;
     try {
       G.apps = await ldAll('/applications');
+      // Fetch versions per app in parallel — typical accounts have <20 apps.
+      // Promise.allSettled so one app's 404 doesn't break the whole panel.
+      if (G.apps.length) {
+        setLoading(true, `Loading SDK versions for ${G.apps.length} apps…`);
+        const versionResults = await Promise.allSettled(
+          G.apps.map(a => ldAll(`/applications/${encodeURIComponent(a.key)}/versions`))
+        );
+        G.apps.forEach((a, i) => {
+          const r = versionResults[i];
+          a._versions = r.status === 'fulfilled' ? r.value : [];
+          a._versionsError = r.status === 'rejected' ? (r.reason?.message || String(r.reason)) : null;
+          a._latest = a._versions.length
+            ? a._versions.reduce((acc, v) =>
+                (!acc || new Date(v.creationDate) > new Date(acc.creationDate)) ? v : acc, null)
+            : null;
+        });
+      }
     } catch(e) { G.appsError = e.message; }
 
     setLoading(true, 'Loading teams…');
@@ -972,82 +989,185 @@ function renderLayer1(activeFlags, teams) {
 
 // Layer 2 — Application
 function renderLayer2(apps, statuses, activeFlags, projectKey) {
-  const { statusesError, envKey, flags } = G;
+  const { statusesError, appsError, envKey, days } = G;
 
+  // ── Panel A: Registered applications ────────────────────────────────────
+  let appsPanel;
+  if (appsError) {
+    appsPanel = `
+      <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
+        <strong>Applications API error:</strong> ${esc(appsError)}<br>
+        Endpoint: <code>GET /api/v2/applications</code>
+      </div>`;
+  } else if (!apps.length) {
+    appsPanel = `
+      <p style="font-size:13px;color:var(--muted)">
+        No applications are registered in this account. Applications appear here once your SDKs are
+        initialised with an <code>applicationId</code> in their config. See the API Reference below for setup.
+      </p>`;
+  } else {
+    const kindCounts = apps.reduce((acc, a) => {
+      const k = (a.kind || 'unknown').toLowerCase();
+      acc[k] = (acc[k] || 0) + 1;
+      return acc;
+    }, {});
+    const windowMs = days * 86400000;
+    const now = Date.now();
+
+    let activeCount = 0, staleCount = 0, noVerCount = 0;
+    const appRows = apps.slice().sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key)).map(a => {
+      const latest = a._latest;
+      let badgeClass, badgeText, lastReported;
+      if (a._versionsError) {
+        badgeClass = 'bg-warn'; badgeText = 'Version fetch failed'; lastReported = '—';
+      } else if (!latest) {
+        badgeClass = 'bg-bad'; badgeText = 'No versions'; lastReported = 'Never';
+        noVerCount++;
+      } else {
+        const age = now - new Date(latest.creationDate).getTime();
+        lastReported = timeAgo(latest.creationDate);
+        if (age <= windowMs) { badgeClass = 'bg-good'; badgeText = 'Active'; activeCount++; }
+        else                 { badgeClass = 'bg-warn'; badgeText = 'Stale'; staleCount++; }
+      }
+
+      const m = a.maintainer;
+      let maintText = '—';
+      if (m) {
+        if (typeof m === 'string') maintText = m;
+        else {
+          const name = [m.firstName, m.lastName].filter(Boolean).join(' ').trim();
+          maintText = name || m.email || m._id || '—';
+        }
+      }
+
+      const verCell = latest
+        ? `<strong style="font-size:12px">${esc(latest.version || '—')}</strong><br>
+           <code style="font-size:10px;color:var(--subtle)">${esc(latest.sdkLibrary || '')}${latest.sdkVersion ? ' ' + esc(latest.sdkVersion) : ''}</code>`
+        : `<span style="color:var(--subtle);font-size:12px">—</span>`;
+
+      const kindClass = {
+        server:  'bg-blue',
+        mobile:  'bg-good',
+        client:  'bg-warn',
+        browser: 'bg-warn',
+      }[a.kind] || 'bg-muted';
+      const kindBadge = a.kind
+        ? `<span class="badge ${kindClass}">${esc(a.kind)}</span>`
+        : '<span style="color:var(--subtle)">—</span>';
+
+      return `<tr>
+        <td><strong style="font-size:12px">${esc(a.name || a.key)}</strong><br>
+          <code style="font-size:10px;color:var(--subtle)">${esc(a.key)}</code></td>
+        <td>${kindBadge}</td>
+        <td style="font-size:12px">${esc(maintText)}</td>
+        <td>${verCell}</td>
+        <td style="font-size:12px;color:var(--muted)">${lastReported}</td>
+        <td><span class="badge ${badgeClass}">${badgeText}</span></td>
+      </tr>`;
+    }).join('');
+
+    appsPanel = `
+      <div class="stats-row" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px">
+        <div class="stat-box"><div class="stat-num">${apps.length}</div><div class="stat-desc">Total registered</div></div>
+        <div class="stat-box ${activeCount?'s-good':''}"><div class="stat-num">${activeCount}</div><div class="stat-desc">Active (≤${days}d)</div></div>
+        <div class="stat-box ${staleCount?'s-warn':''}"><div class="stat-num">${staleCount}</div><div class="stat-desc">Stale (>${days}d)</div></div>
+        <div class="stat-box ${noVerCount?'s-bad':''}"><div class="stat-num">${noVerCount}</div><div class="stat-desc">No versions reported</div></div>
+      </div>
+      <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:10px;flex-wrap:wrap">
+        ${Object.entries(kindCounts).map(([k, n]) =>
+          `<span><strong style="color:var(--ink)">${n}</strong> ${esc(k)}</span>`
+        ).join('<span class="sep">·</span>')}
+      </div>
+      <table class="tbl">
+        <thead><tr>
+          <th>Application</th><th>Kind</th><th>Maintainer</th><th>Latest version</th><th>Last reported</th><th>Activity</th>
+        </tr></thead>
+        <tbody>${appRows}</tbody>
+      </table>
+      <div class="note" style="margin-top:12px">
+        <strong>Scope note:</strong> LD applications are account-scoped, not project-scoped — every app
+        registered against this LD account is shown here regardless of which project's flags it evaluates.
+        LD's REST API does not expose an application↔project mapping.<br>
+        Endpoints: <code>GET /api/v2/applications</code> · <code>GET /api/v2/applications/{key}/versions</code>
+      </div>`;
+  }
+
+  // ── Panel B: Flag evaluation status (existing content, repositioned) ───
+  let evalPanel;
   if (statusesError) {
-    document.getElementById('app-section').innerHTML = `
+    evalPanel = `
       <div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
         <strong>Flag statuses API error:</strong> ${esc(statusesError)}<br>
         Endpoint: <code>GET /api/v2/flag-statuses/${esc(projectKey)}/${esc(envKey)}</code>
       </div>`;
-    return;
+  } else {
+    const groups = { active: [], inactive: [], launched: [], new: [] };
+    for (const s of statuses) {
+      const n = s._name;
+      if (groups[n]) groups[n].push(s);
+    }
+    const statusColors = { active: 'var(--blue)', launched: 'var(--lime-dark)', inactive: 'var(--orange)', new: 'var(--pink)' };
+    const statusLabels = { active: 'Active', launched: 'Launched (100%)', inactive: 'Inactive', new: 'New — never evaluated' };
+
+    const summaryBars = Object.entries(groups).map(([name, items]) => {
+      const pct = statuses.length ? Math.round(items.length / statuses.length * 100) : 0;
+      return `<div class="bar-row">
+        <div style="display:flex;align-items:center;gap:7px;width:180px;flex-shrink:0">
+          <span class="status-dot" style="background:${statusColors[name]};flex-shrink:0"></span>
+          <span style="font-size:12px">${statusLabels[name]}</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${statusColors[name]}"></div></div>
+        <div class="bar-val">${items.length}<span style="color:var(--subtle);font-weight:400;margin-left:3px">(${pct}%)</span></div>
+      </div>`;
+    }).join('');
+
+    const statusByKey = {};
+    for (const s of statuses) {
+      const href = s._links?.self?.href || '';
+      const key = href.split('/').pop();
+      if (key) statusByKey[key] = s;
+    }
+
+    const flagRows = activeFlags.map(f => {
+      const st = statusByKey[f.key];
+      const name = st?._name || 'unknown';
+      const last = st?._lastRequested ? timeAgo(st._lastRequested) : 'Never';
+      const badgeClass = name === 'active' ? 'bg-blue' : name === 'launched' ? 'bg-good' : name === 'new' ? 'bg-bad' : 'bg-warn';
+      return `<tr>
+        <td><strong style="font-size:12px">${esc(f.name || f.key)}</strong><br>
+          <code style="font-size:10px;color:var(--subtle)">${esc(f.key)}</code></td>
+        <td><span class="badge ${badgeClass}">${name}</span></td>
+        <td style="font-size:12px;color:var(--muted)">${last}</td>
+      </tr>`;
+    }).join('');
+
+    evalPanel = `
+      <div class="two-col">
+        <div>
+          <div class="sub-hd">Evaluation Status Breakdown — ${esc(envKey)}</div>
+          ${statuses.length === 0
+            ? `<p style="font-size:13px;color:var(--muted)">No status data returned. The environment key <strong>${esc(envKey)}</strong> may not match any environment in this project.</p>`
+            : `<div class="bar-rows" style="gap:10px">${summaryBars}</div>`}
+          <div class="note" style="margin-top:14px">
+            <code>GET /api/v2/flag-statuses/${esc(projectKey)}/${esc(envKey)}</code><br>
+            ${statuses.length} flag status records returned.
+          </div>
+        </div>
+        <div>
+          <div class="sub-hd">Flags in this Project</div>
+          <table class="tbl">
+            <thead><tr><th>Flag</th><th>Status in ${esc(envKey)}</th><th>Last Evaluated</th></tr></thead>
+            <tbody>${flagRows || '<tr><td colspan="3" style="color:var(--subtle)">No flags found</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>`;
   }
-
-  // --- Flag status breakdown (project + env scoped) ---
-  const groups = { active: [], inactive: [], launched: [], new: [] };
-  for (const s of statuses) {
-    const n = s._name;
-    if (groups[n]) groups[n].push(s);
-  }
-  const total = statuses.length || 1;
-  const statusColors  = { active: 'var(--blue)', launched: 'var(--lime-dark)', inactive: 'var(--orange)', new: 'var(--pink)' };
-  const statusLabels  = { active: 'Active', launched: 'Launched (100%)', inactive: 'Inactive', new: 'New — never evaluated' };
-  const statusDescs   = { active: 'SDK is calling this flag', launched: 'Fully rolled out', inactive: 'Not recently evaluated', new: 'Flag exists but SDK hasn\'t hit it' };
-
-  const summaryBars = Object.entries(groups).map(([name, items]) => {
-    const pct = statuses.length ? Math.round(items.length / statuses.length * 100) : 0;
-    return `<div class="bar-row">
-      <div style="display:flex;align-items:center;gap:7px;width:180px;flex-shrink:0">
-        <span class="status-dot" style="background:${statusColors[name]};flex-shrink:0"></span>
-        <span style="font-size:12px">${statusLabels[name]}</span>
-      </div>
-      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${statusColors[name]}"></div></div>
-      <div class="bar-val">${items.length}<span style="color:var(--subtle);font-weight:400;margin-left:3px">(${pct}%)</span></div>
-    </div>`;
-  }).join('');
-
-  // --- Per-flag status table ---
-  // Build a map from flag key → status using the self link
-  const statusByKey = {};
-  for (const s of statuses) {
-    const href = s._links?.self?.href || '';
-    const key = href.split('/').pop();
-    if (key) statusByKey[key] = s;
-  }
-
-  const flagRows = activeFlags.map(f => {
-    const st = statusByKey[f.key];
-    const name = st?._name || 'unknown';
-    const last = st?._lastRequested ? timeAgo(st._lastRequested) : 'Never';
-    const badgeClass = name === 'active' ? 'bg-blue' : name === 'launched' ? 'bg-good' : name === 'new' ? 'bg-bad' : 'bg-warn';
-    return `<tr>
-      <td><strong style="font-size:12px">${esc(f.name || f.key)}</strong><br>
-        <code style="font-size:10px;color:var(--subtle)">${esc(f.key)}</code></td>
-      <td><span class="badge ${badgeClass}">${name}</span></td>
-      <td style="font-size:12px;color:var(--muted)">${last}</td>
-    </tr>`;
-  }).join('');
 
   document.getElementById('app-section').innerHTML = `
-    <div class="two-col">
-      <div>
-        <div class="sub-hd">Evaluation Status Breakdown — ${esc(envKey)}</div>
-        ${statuses.length === 0
-          ? `<p style="font-size:13px;color:var(--muted)">No status data returned. The environment key <strong>${esc(envKey)}</strong> may not match any environment in this project.</p>`
-          : `<div class="bar-rows" style="gap:10px">${summaryBars}</div>`}
-        <div class="note" style="margin-top:14px">
-          <code>GET /api/v2/flag-statuses/${esc(projectKey)}/${esc(envKey)}</code><br>
-          ${statuses.length} flag status records returned.
-        </div>
-      </div>
-      <div>
-        <div class="sub-hd">Flags in this Project</div>
-        <table class="tbl">
-          <thead><tr><th>Flag</th><th>Status in ${esc(envKey)}</th><th>Last Evaluated</th></tr></thead>
-          <tbody>${flagRows || '<tr><td colspan="3" style="color:var(--subtle)">No flags found</td></tr>'}</tbody>
-        </table>
-      </div>
-    </div>`;
+    <div class="sub-hd">Registered Applications</div>
+    ${appsPanel}
+    <div class="sub-hd" style="margin-top:28px">Flag evaluation in ${esc(envKey)}</div>
+    ${evalPanel}`;
 }
 
 function timeAgo(iso) {
