@@ -357,6 +357,9 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 .stat-box.s-good .stat-num   { color: var(--cyan-dark); }
 .stat-box.s-warn .stat-num   { color: var(--orange-dark); }
 .stat-box.s-bad  .stat-num   { color: var(--pink-dark); }
+.stat-box.stat-clickable { cursor: pointer; transition: border-color .12s, transform .12s, background .12s; }
+.stat-box.stat-clickable:hover { border-color: var(--blue); background: #FCFCFF; }
+.stat-box.stat-clickable.active { border-color: var(--blue); background: var(--blue-pale); transform: translateY(-1px); }
 
 /* INFO NOTES */
 .note {
@@ -1014,11 +1017,13 @@ async function loadOrgView() {
 
     // Audit — flag stream only, capped at 5 pages (100 entries) for the rollup.
     let lastChange = null;
+    let auditEntryCount = 0;
     const teamCount = {};
     try {
       const auditPath = `/auditlog?after=${after}&limit=20&spec=${encodeURIComponent(`proj/${key}:env/*:flag/*`)}`;
       const auditRes = await ldAuditPages(auditPath, 5);
       const entries = auditRes.items || [];
+      auditEntryCount = entries.length;
       if (entries.length) {
         lastChange = {
           iso: entries[0].date ? new Date(entries[0].date).toISOString() : null,
@@ -1049,9 +1054,10 @@ async function loadOrgView() {
       key, name: proj.name || key,
       flagCount: activeFlags.length,
       totalFlagCount: flags.length,
+      activeFlags,                  // retained for the flags-detail hygiene rollup
       withMaintainer, healthPct,
       adoptionPct, hasProdEnv, statusTotal,
-      lastChange, topTeams,
+      lastChange, topTeams, teamCount, auditEntryCount,
       errors,
     };
   }, (done, total) => {
@@ -1080,12 +1086,17 @@ function renderOrgView() {
   });
 
   const stats = `
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px">
-      <div class="stat-box"><div class="stat-num">${rows.length}</div><div class="stat-desc">Projects</div></div>
-      <div class="stat-box"><div class="stat-num">${totalFlags.toLocaleString()}</div><div class="stat-desc">Active flags (account-wide)</div></div>
-      <div class="stat-box"><div class="stat-num">${appsCount}</div><div class="stat-desc">Applications</div></div>
-      <div class="stat-box"><div class="stat-num">${teamsCount}</div><div class="stat-desc">Teams</div></div>
-    </div>`;
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px">
+      <div class="stat-box stat-clickable" id="stat-box-projects" onclick="showOrgDetail('projects')">
+        <div class="stat-num">${rows.length}</div><div class="stat-desc">Projects ▾</div></div>
+      <div class="stat-box stat-clickable" id="stat-box-flags" onclick="showOrgDetail('flags')">
+        <div class="stat-num">${totalFlags.toLocaleString()}</div><div class="stat-desc">Active flags (account-wide) ▾</div></div>
+      <div class="stat-box stat-clickable" id="stat-box-apps" onclick="showOrgDetail('apps')">
+        <div class="stat-num">${appsCount}</div><div class="stat-desc">Applications ▾</div></div>
+      <div class="stat-box stat-clickable" id="stat-box-teams" onclick="showOrgDetail('teams')">
+        <div class="stat-num">${teamsCount}</div><div class="stat-desc">Teams ▾</div></div>
+    </div>
+    <div id="org-detail-panel" style="display:none;margin-bottom:18px"></div>`;
 
   const projectRows = rows.map(p => {
     const adoptionCell = p.hasProdEnv === false
@@ -1154,6 +1165,225 @@ function renderOrgView() {
       <code>GET /api/v2/flag-statuses/{key}/production</code>, and
       <code>GET /api/v2/auditlog?spec=proj/{key}:env/*:flag/*</code> in parallel (pool size 8).
       Account-wide <code>/applications</code> and <code>/teams</code> are fetched once and shared with the per-project drill-down.
+    </div>`;
+}
+
+// ── Org-view stat-box detail panels ────────────────────────────────────────
+
+function showOrgDetail(category) {
+  const panel = document.getElementById('org-detail-panel');
+  if (!panel) return;
+
+  // Toggle off if the same box is clicked again
+  const currentlyActive = document.querySelector('.stat-box.stat-clickable.active');
+  const targetBox = document.getElementById('stat-box-' + category);
+  if (currentlyActive === targetBox) {
+    currentlyActive.classList.remove('active');
+    panel.style.display = 'none';
+    panel.innerHTML = '';
+    return;
+  }
+
+  // Swap active highlight
+  document.querySelectorAll('.stat-box.stat-clickable').forEach(b => b.classList.remove('active'));
+  if (targetBox) targetBox.classList.add('active');
+
+  const rows = (G.org?.projects || []).filter(p => !p.error);
+  let html = '';
+  if (category === 'projects')      html = renderOrgDetailProjects(rows);
+  else if (category === 'flags')    html = renderOrgDetailFlags(rows);
+  else if (category === 'apps')     html = renderOrgDetailApps();
+  else if (category === 'teams')    html = renderOrgDetailTeams(rows);
+  panel.innerHTML = html;
+  panel.style.display = 'block';
+}
+
+function renderOrgDetailProjects(rows) {
+  const sorted = rows.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const body = sorted.map(p => {
+    const last = p.lastChange?.ts ? timeAgo(p.lastChange.ts) : '—';
+    const teamsContrib = Object.keys(p.teamCount || {}).length;
+    return `<tr style="cursor:pointer" onclick="drillIntoProject('${esc(p.key)}')">
+      <td><strong style="font-size:13px">${esc(p.name)}</strong><br>
+        <code style="font-size:10px;color:var(--subtle)">${esc(p.key)}</code></td>
+      <td style="font-size:12px">${(p.totalFlagCount || 0).toLocaleString()} total · <span style="color:var(--muted)">${(p.flagCount || 0).toLocaleString()} active</span></td>
+      <td style="font-size:12px;color:var(--muted)">${last}</td>
+      <td style="font-size:12px">${teamsContrib || '<span style="color:var(--subtle)">0</span>'}</td>
+    </tr>`;
+  }).join('');
+  return `
+    <div class="sub-hd">All projects (${sorted.length}) — alphabetical</div>
+    <table class="tbl">
+      <thead><tr><th>Project</th><th>Flags</th><th>Last change</th><th>Contributing teams</th></tr></thead>
+      <tbody>${body || '<tr><td colspan="4" style="color:var(--subtle)">No projects</td></tr>'}</tbody>
+    </table>
+    <div class="note" style="margin-top:12px">
+      Endpoint: <code>GET /api/v2/projects?limit=200</code> · click any row to drill into its detail dashboard.
+    </div>`;
+}
+
+function renderOrgDetailFlags(rows) {
+  const totalActive = rows.reduce((acc, p) => acc + (p.flagCount || 0), 0);
+  const totalArchived = rows.reduce((acc, p) => acc + ((p.totalFlagCount || 0) - (p.flagCount || 0)), 0);
+
+  // Hygiene rollup — uses retained activeFlags[] per project
+  let totalNoMaintainer = 0, totalNoDescription = 0;
+  for (const p of rows) {
+    for (const f of (p.activeFlags || [])) {
+      if (!f.maintainerId && !f.maintainerTeamKey) totalNoMaintainer++;
+      if (!f.description || !f.description.trim())  totalNoDescription++;
+    }
+  }
+  const ownedPct = totalActive ? Math.round((totalActive - totalNoMaintainer) / totalActive * 100) : 0;
+
+  // Distribution — top 12 projects by active flag count
+  const top = rows.slice().sort((a, b) => (b.flagCount || 0) - (a.flagCount || 0)).slice(0, 12);
+  const max = top[0]?.flagCount || 1;
+  const distRows = top.map(p =>
+    barRow(esc(p.name), (p.flagCount || 0) / max * 100, `${(p.flagCount || 0).toLocaleString()}`, 'var(--blue)')
+  ).join('');
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px">
+      <div class="stat-box"><div class="stat-num">${totalActive.toLocaleString()}</div><div class="stat-desc">Active flags</div></div>
+      <div class="stat-box"><div class="stat-num">${totalArchived.toLocaleString()}</div><div class="stat-desc">Archived</div></div>
+      <div class="stat-box ${totalNoMaintainer ? 's-bad' : 's-good'}"><div class="stat-num">${totalNoMaintainer.toLocaleString()}</div><div class="stat-desc">No maintainer</div></div>
+      <div class="stat-box ${ownedPct >= 80 ? 's-good' : ownedPct >= 50 ? 's-warn' : 's-bad'}"><div class="stat-num">${ownedPct}%</div><div class="stat-desc">With maintainer</div></div>
+    </div>
+    <div class="two-col">
+      <div>
+        <div class="sub-hd">Distribution — top 12 projects by active-flag count</div>
+        <div class="bar-rows">${distRows || '<p style="color:var(--subtle)">No flags</p>'}</div>
+      </div>
+      <div>
+        <div class="sub-hd">Account-wide hygiene</div>
+        <table class="tbl">
+          <thead><tr><th>Metric</th><th>Count</th></tr></thead>
+          <tbody>
+            <tr><td>Active flags missing a maintainer</td><td><strong>${totalNoMaintainer.toLocaleString()}</strong></td></tr>
+            <tr><td>Active flags missing a description</td><td><strong>${totalNoDescription.toLocaleString()}</strong></td></tr>
+            <tr><td>Archived flags account-wide</td><td><strong>${totalArchived.toLocaleString()}</strong></td></tr>
+          </tbody>
+        </table>
+        <div class="note" style="margin-top:10px">
+          Sourced from <code>GET /api/v2/flags/{key}</code> across every project (already loaded for the rollup).
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderOrgDetailApps() {
+  const apps = G.apps || [];
+  if (G.appsError) {
+    return `<div class="note" style="border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
+      <strong>Applications API error:</strong> ${esc(G.appsError)}
+    </div>`;
+  }
+  if (!apps.length) {
+    return `<p style="font-size:13px;color:var(--muted)">No applications registered in this account.
+      Apps appear here once SDKs are initialised with an <code>applicationId</code>.</p>`;
+  }
+
+  const kindCounts = apps.reduce((acc, a) => {
+    const k = (a.kind || 'unknown').toLowerCase();
+    acc[k] = (acc[k] || 0) + 1;
+    return acc;
+  }, {});
+  const now = Date.now();
+  const windowMs = (G.org?.days || 30) * 86400000;
+
+  const body = apps.slice().sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key)).map(a => {
+    const latest = a._latest;
+    let badgeClass, badgeText, lastReported;
+    if (a._versionsError) { badgeClass = 'bg-warn'; badgeText = 'Version fetch failed'; lastReported = '—'; }
+    else if (!latest)     { badgeClass = 'bg-bad';  badgeText = 'No versions';          lastReported = 'Never'; }
+    else {
+      const age = now - new Date(latest.creationDate).getTime();
+      lastReported = timeAgo(latest.creationDate);
+      if (age <= windowMs) { badgeClass = 'bg-good'; badgeText = 'Active'; }
+      else                 { badgeClass = 'bg-warn'; badgeText = 'Stale'; }
+    }
+    const kindClass = { server:'bg-blue', mobile:'bg-good', client:'bg-warn', browser:'bg-warn' }[a.kind] || 'bg-muted';
+    const kindBadge = a.kind ? `<span class="badge ${kindClass}">${esc(a.kind)}</span>` : '<span style="color:var(--subtle)">—</span>';
+    const verCell = latest
+      ? `<strong style="font-size:12px">${esc(latest.version || '—')}</strong><br>
+         <code style="font-size:10px;color:var(--subtle)">${esc(latest.sdkLibrary || '')}${latest.sdkVersion ? ' ' + esc(latest.sdkVersion) : ''}</code>`
+      : `<span style="color:var(--subtle);font-size:12px">—</span>`;
+    return `<tr>
+      <td><strong style="font-size:12px">${esc(a.name || a.key)}</strong><br>
+        <code style="font-size:10px;color:var(--subtle)">${esc(a.key)}</code></td>
+      <td>${kindBadge}</td>
+      <td>${verCell}</td>
+      <td style="font-size:12px;color:var(--muted)">${lastReported}</td>
+      <td><span class="badge ${badgeClass}">${badgeText}</span></td>
+    </tr>`;
+  }).join('');
+
+  return `
+    <div class="sub-hd">Applications registered to this account (${apps.length})</div>
+    <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:10px;flex-wrap:wrap">
+      ${Object.entries(kindCounts).map(([k, n]) =>
+        `<span><strong style="color:var(--ink)">${n}</strong> ${esc(k)}</span>`
+      ).join('<span class="sep">·</span>')}
+    </div>
+    <table class="tbl">
+      <thead><tr><th>Application</th><th>Kind</th><th>Latest version</th><th>Last reported</th><th>Activity</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+    <div class="note" style="margin-top:12px">
+      LD applications are account-scoped — the same registry appears for every project drill-down.
+      Endpoints: <code>GET /api/v2/applications</code> · <code>GET /api/v2/applications/{key}/versions</code>
+    </div>`;
+}
+
+function renderOrgDetailTeams(rows) {
+  const teams = G.teams || [];
+  if (!teams.length) {
+    return `<p style="font-size:13px;color:var(--muted)">No teams defined in this account${G.teamsError ? ` <em>(${esc(G.teamsError)})</em>` : ''}.</p>`;
+  }
+
+  // Aggregate audit activity across all projects, keyed by team
+  const activity = {};
+  for (const p of rows) {
+    for (const [tk, count] of Object.entries(p.teamCount || {})) {
+      activity[tk] = (activity[tk] || 0) + count;
+    }
+  }
+
+  // Member-count fallback: if /teams doesn't include memberCount, count from /members
+  const memberFromMembers = {};
+  if (G.memberTeams) {
+    for (const [, teamKeys] of Object.entries(G.memberTeams)) {
+      for (const tk of teamKeys) memberFromMembers[tk] = (memberFromMembers[tk] || 0) + 1;
+    }
+  }
+
+  const sorted = teams.slice().sort((a, b) => (activity[b.key] || 0) - (activity[a.key] || 0));
+  const body = sorted.map(t => {
+    const members = (typeof t.memberCount === 'number' ? t.memberCount : memberFromMembers[t.key]) || 0;
+    const acts = activity[t.key] || 0;
+    return `<tr>
+      <td><strong style="font-size:13px">${esc(t.name || t.key)}</strong><br>
+        <code style="font-size:10px;color:var(--subtle)">${esc(t.key)}</code></td>
+      <td style="font-size:12px">${members}</td>
+      <td style="font-size:12px">${acts ? `<strong>${acts.toLocaleString()}</strong>` : '<span style="color:var(--subtle)">0</span>'}</td>
+      <td style="font-size:12px;color:var(--muted)">${esc((t.description || '').slice(0, 80))}${t.description?.length > 80 ? '…' : ''}</td>
+    </tr>`;
+  }).join('');
+
+  return `
+    <div class="sub-hd">Teams in this account (${teams.length})</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+      Sorted by org-wide activity in the last ${G.org?.days || 30} days. Activity = flag-changing audit entries
+      attributed to members of each team across all projects.
+    </p>
+    <table class="tbl">
+      <thead><tr><th>Team</th><th>Members</th><th>Activity (last ${G.org?.days || 30}d)</th><th>Description</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+    <div class="note" style="margin-top:12px">
+      Endpoint: <code>GET /api/v2/teams</code> for the roster · <code>GET /api/v2/members</code> for the
+      memberId→team assignment used to attribute audit entries.
     </div>`;
 }
 
