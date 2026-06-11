@@ -863,6 +863,21 @@ async function loadAccountWide() {
   try { G.teams = await ldAll('/teams'); }
   catch(e) { G.teams = []; G.teamsError = e.message; }
 
+  // Build a memberId → [teamKey] lookup. The audit log returns a thin member
+  // snapshot (id/email/name) that does NOT include the teams array, even though
+  // the API docs claim it does — relying on `entry.member.teams` produced empty
+  // team rollups while member counts worked. /members has the real assignment.
+  setLoading(true, 'Loading members…');
+  G.memberTeams = {};
+  G.membersError = null;
+  try {
+    const members = await ldAll('/members');
+    for (const m of members) {
+      const teamKeys = (m.teams || []).map(t => t.key || t).filter(Boolean);
+      if (m._id) G.memberTeams[m._id] = teamKeys;
+    }
+  } catch(e) { G.membersError = e.message; }
+
   G._accountWideLoaded = true;
 }
 
@@ -1014,8 +1029,9 @@ async function loadOrgView() {
         };
       }
       for (const e of entries) {
-        for (const t of (e.member?.teams || [])) {
-          const tk = t.key || t;
+        const mid = e.member?._id;
+        if (!mid) continue;
+        for (const tk of (G.memberTeams?.[mid] || [])) {
           teamCount[tk] = (teamCount[tk] || 0) + 1;
         }
       }
@@ -1502,8 +1518,9 @@ function renderLayer3(audit, teams, days, projectKey) {
     if (mid) {
       memberCount[mid] = (memberCount[mid] || 0) + 1;
       memberNames[mid] = e.member?.email || `${e.member?.firstName || ''} ${e.member?.lastName || ''}`.trim() || mid;
-      for (const t of (e.member?.teams || [])) {
-        const tk = t.key || t;
+      // Team assignment from /members, not the audit entry — the entry's
+      // member snapshot omits teams[] in practice.
+      for (const tk of (G.memberTeams?.[mid] || [])) {
         teamCount[tk] = (teamCount[tk] || 0) + 1;
       }
     }
@@ -1525,7 +1542,7 @@ function renderLayer3(audit, teams, days, projectKey) {
 
   const teamChart = byTeam.length
     ? byTeam.map(t => barRow(esc(t.name), t.count/maxT*100, `${t.count}`)).join('')
-    : '<p style="color:var(--subtle);font-size:13px">No team-attributed entries — members may not have team assignments in LD.</p>';
+    : `<p style="color:var(--subtle);font-size:13px">No team-attributed entries — the members who made changes (see right column) are not assigned to any LD team${G.membersError ? ` <em>(member roster failed to load: ${esc(G.membersError)})</em>` : ''}.</p>`;
 
   const memberChart = byMember.length
     ? byMember.map(m => barRow(esc(m.name), m.count/maxM*100, `${m.count}`, 'var(--blue)')).join('')
@@ -1693,7 +1710,7 @@ function renderApiDocs() {
   -H "Authorization: $LD_API_KEY"
 # Then also: spec=proj/${projectKey}:env/*:segment/*  and  spec=proj/${projectKey}
 # (Multi-value spec like spec=a,b returns 400 — must be separate calls.)`,
-      fields: 'items[].date, items[].member._id, items[].member.email, items[].member.teams[], items[].target.resources[], items[].kind'
+      fields: 'items[].date, items[].member._id, items[].member.email, items[].target.resources[], items[].kind. Note: items[].member.teams[] is NOT populated in practice despite the docs; join member._id to /members to get team assignments.'
     },
     {
       title: 'Audit log — scoped to a team',
@@ -1720,9 +1737,9 @@ function renderApiDocs() {
       fields: 'items[].readyToArchive (bool), items[].readyForCodeRemoval (bool) — cleanup signals per flag'
     },
     {
-      title: 'Member list',
+      title: 'Member list — for team attribution',
       layer: 'Layer 3',
-      purpose: 'Full member roster. Use to cross-reference member IDs in audit log entries and verify team assignments.',
+      purpose: 'Full member roster including each member\'s teams[]. REQUIRED for the team rollup: audit log entries return a thin member snapshot without teams[], so we build a memberId→teams map here and join in the renderer.',
       curl: `curl "https://app.launchdarkly.com/api/v2/members?limit=100" \\
   -H "Authorization: $LD_API_KEY"`,
       fields: 'items[]._id, items[].email, items[].firstName, items[].lastName, items[].teams[].key'

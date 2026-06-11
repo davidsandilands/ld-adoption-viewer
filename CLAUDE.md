@@ -83,6 +83,11 @@ These were discovered by building and testing against the real LD API. Feed back
 - Code now normalises both `s.default?.name` and `s.name` (top-level) to handle either format
 - Needs confirmation of actual schema against a project with known evaluated flags
 
+### 6. Audit log entries do NOT include `member.teams[]`
+- **Docs/schema imply**: each audit entry's `member` object includes `teams[]` so you can roll up activity by team directly.
+- **Reality**: `member._id`, `member.email`, `member.firstName`, `member.lastName` are populated, but `member.teams` is absent or empty in every entry observed. Member counts work; team rollups silently return zero, producing confusing UI ("36 events for David" but "no team-attributed entries" for the team David belongs to).
+- **Fix**: fetch `/api/v2/members` once per Connect, build a `{ memberId → [teamKey] }` map (`G.memberTeams`), and join on `entry.member._id` in the renderer instead of trusting the embedded `member.teams` field. Both the org rollup and the per-project Layer 3 do this lookup now.
+
 ---
 
 ## Known limitations of the browser-based approach
