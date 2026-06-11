@@ -563,6 +563,22 @@ select:disabled { opacity: .45; cursor: not-allowed; }
     <span class="scope-badge" id="strip-scope">project scope</span>
   </div>
 
+  <!-- Org rollup landing view -->
+  <div class="section" id="org-section" style="display:none">
+    <div class="section-hd">
+      <span class="layer-chip">Org</span>
+      <h2>Organisation Rollup</h2>
+      <span class="section-sub">All projects in this account · click a row to drill in</span>
+    </div>
+    <div class="section-bd" id="org-section-bd"></div>
+  </div>
+
+  <!-- Per-project drill-down (existing layers, wrapped so org view can toggle them) -->
+  <div id="project-detail" style="display:none">
+    <div style="margin:12px 24px 0">
+      <button class="btn-secondary" id="backToOrgBtn" onclick="showOrgView()">← Back to org view</button>
+    </div>
+
   <!-- KPI row — all project-scoped -->
   <div class="kpi-row">
     <div class="kpi-card c-brand">
@@ -638,6 +654,8 @@ select:disabled { opacity: .45; cursor: not-allowed; }
     <div class="section-bd" id="hygiene-section"></div>
   </div>
 
+  </div><!-- /project-detail -->
+
   <!-- API Docs -->
   <div class="api-section">
     <button class="api-toggle" onclick="toggleDocs(this)">
@@ -706,6 +724,27 @@ async function ldAll(path, key = 'items') {
   return all;
 }
 
+// Run up to `n` async fns concurrently over `items`, preserving result order.
+// fn(item, index) → any. Errors are captured per-item rather than rejecting
+// the whole pool, so a single failed project never breaks the org rollup.
+// onProgress(done, total) fires whenever an item completes.
+async function pool(items, n, fn, onProgress) {
+  const results = new Array(items.length);
+  let nextIdx = 0, done = 0;
+  async function worker() {
+    while (nextIdx < items.length) {
+      const i = nextIdx++;
+      try { results[i] = { ok: true, value: await fn(items[i], i) }; }
+      catch (e)  { results[i] = { ok: false, error: e }; }
+      done++;
+      if (onProgress) onProgress(done, items.length);
+    }
+  }
+  const workers = Array.from({ length: Math.min(n, items.length) }, worker);
+  await Promise.all(workers);
+  return results;
+}
+
 // ── Connect: fetch projects, populate dropdown ─────────────────────────────
 
 async function connectToLD() {
@@ -724,6 +763,7 @@ async function connectToLD() {
   try {
     const items = await ldAll('/projects');
     const projects = items.sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key));
+    G.projects = projects;
 
     projectSel.innerHTML = '<option value="">— select a project —</option>' +
       projects.map(p => `<option value="${esc(p.key)}">${esc(p.name || p.key)}</option>`).join('');
@@ -734,6 +774,19 @@ async function connectToLD() {
 
     connectBtn.textContent = `✓ ${projects.length} projects`;
     connectBtn.disabled = false;
+
+    // Auto-load the org rollup as the landing view.
+    await loadAccountWide();
+    set('strip-projects', G.projects.length);
+    set('strip-apps', G.apps?.length || '—');
+    set('strip-teams', G.teams?.length || '—');
+    set('strip-scope', 'org-wide');
+    document.getElementById('dashTitle').textContent = 'LaunchDarkly — Organisation Rollup';
+    document.getElementById('dashDate').textContent = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    document.getElementById('dashboard').style.display = 'block';
+    showOrgView();
+    await loadOrgView();
+    renderOrgView();
   } catch(e) {
     showError('Could not connect: ' + e.message);
     connectBtn.textContent = 'Connect';
@@ -776,6 +829,43 @@ async function onProjectSelected() {
   }
 }
 
+// ── Account-wide data ──────────────────────────────────────────────────────
+// /applications (with versions) and /teams are not project-scoped, so we
+// fetch them once per Connect and share between the org rollup and any
+// project drill-down. No-op on subsequent calls — both entry points can
+// safely call this without worrying about duplicate fetches.
+async function loadAccountWide() {
+  if (G._accountWideLoaded) return;
+
+  setLoading(true, 'Loading applications…');
+  G.apps = [];
+  G.appsError = null;
+  try {
+    G.apps = await ldAll('/applications');
+    if (G.apps.length) {
+      setLoading(true, `Loading SDK versions for ${G.apps.length} apps…`);
+      const versionResults = await Promise.allSettled(
+        G.apps.map(a => ldAll(`/applications/${encodeURIComponent(a.key)}/versions`))
+      );
+      G.apps.forEach((a, i) => {
+        const r = versionResults[i];
+        a._versions = r.status === 'fulfilled' ? r.value : [];
+        a._versionsError = r.status === 'rejected' ? (r.reason?.message || String(r.reason)) : null;
+        a._latest = a._versions.length
+          ? a._versions.reduce((acc, v) =>
+              (!acc || new Date(v.creationDate) > new Date(acc.creationDate)) ? v : acc, null)
+          : null;
+      });
+    }
+  } catch(e) { G.appsError = e.message; }
+
+  setLoading(true, 'Loading teams…');
+  try { G.teams = await ldAll('/teams'); }
+  catch(e) { G.teams = []; G.teamsError = e.message; }
+
+  G._accountWideLoaded = true;
+}
+
 // ── Main loader ────────────────────────────────────────────────────────────
 
 async function loadDashboard() {
@@ -793,6 +883,7 @@ async function loadDashboard() {
   setLoading(true, 'Authenticating…');
   setError('');
   document.getElementById('dashboard').style.display = 'none';
+  showProjectDetail();
 
   try {
     setLoading(true, 'Loading projects…');
@@ -817,32 +908,8 @@ async function loadDashboard() {
     } catch(e) { G.statusesError = e.message; }
     G.statuses = statuses;
 
-    setLoading(true, 'Loading applications…');
-    G.apps = [];
-    G.appsError = null;
-    try {
-      G.apps = await ldAll('/applications');
-      // Fetch versions per app in parallel — typical accounts have <20 apps.
-      // Promise.allSettled so one app's 404 doesn't break the whole panel.
-      if (G.apps.length) {
-        setLoading(true, `Loading SDK versions for ${G.apps.length} apps…`);
-        const versionResults = await Promise.allSettled(
-          G.apps.map(a => ldAll(`/applications/${encodeURIComponent(a.key)}/versions`))
-        );
-        G.apps.forEach((a, i) => {
-          const r = versionResults[i];
-          a._versions = r.status === 'fulfilled' ? r.value : [];
-          a._versionsError = r.status === 'rejected' ? (r.reason?.message || String(r.reason)) : null;
-          a._latest = a._versions.length
-            ? a._versions.reduce((acc, v) =>
-                (!acc || new Date(v.creationDate) > new Date(acc.creationDate)) ? v : acc, null)
-            : null;
-        });
-      }
-    } catch(e) { G.appsError = e.message; }
-
-    setLoading(true, 'Loading teams…');
-    G.teams = await ldAll('/teams');
+    // Apps + teams are account-wide — share the fetch with the org view.
+    await loadAccountWide();
 
     setLoading(true, 'Loading audit log…');
     G.audit = [];
@@ -890,6 +957,214 @@ async function loadDashboard() {
     setLoading(false, '');
     showError('API error: ' + e.message);
   }
+}
+
+// ── Org rollup ─────────────────────────────────────────────────────────────
+// Fan out per-project queries to summarise the whole account in one view.
+// Called from connectToLD() after projects + account-wide data are loaded.
+
+async function loadOrgView() {
+  const days = parseInt(document.getElementById('timeWindow').value, 10);
+  const after = Date.now() - days * 86400000;
+  const POOL = 8;
+
+  G.org = { loadedAt: new Date().toISOString(), days, projects: [], partialErrors: [] };
+
+  setLoading(true, `Org rollup: 0/${G.projects.length} projects…`);
+
+  const rows = await pool(G.projects, POOL, async (proj) => {
+    const key = proj.key;
+    const errors = {};
+
+    // Flags — full list, used for count + hygiene %.
+    let flags = [];
+    try { flags = await ldAll(`/flags/${encodeURIComponent(key)}`); }
+    catch (e) { errors.flags = e.message; }
+    const activeFlags = flags.filter(f => !f.archived);
+    const withMaintainer = activeFlags.filter(f => f.maintainerId || f.maintainerTeamKey).length;
+    const healthPct = activeFlags.length ? Math.round(withMaintainer / activeFlags.length * 100) : 0;
+
+    // Production adoption — 404 expected on projects without a production env.
+    let adoptionPct = null, hasProdEnv = true, statusTotal = 0;
+    try {
+      const sd = await ld(`/flag-statuses/${encodeURIComponent(key)}/production`);
+      const items = sd.items || [];
+      statusTotal = items.length;
+      const activeStatus = items.filter(s => (s.default?.name || s.name) === 'active').length;
+      adoptionPct = items.length ? Math.round(activeStatus / items.length * 100) : 0;
+    } catch (e) {
+      if (/\b404\b/.test(e.message)) { hasProdEnv = false; }
+      else { errors.statuses = e.message; }
+    }
+
+    // Audit — flag stream only, capped at 5 pages (100 entries) for the rollup.
+    let lastChange = null;
+    const teamCount = {};
+    try {
+      const auditPath = `/auditlog?after=${after}&limit=20&spec=${encodeURIComponent(`proj/${key}:env/*:flag/*`)}`;
+      const auditRes = await ldAuditPages(auditPath, 5);
+      const entries = auditRes.items || [];
+      if (entries.length) {
+        lastChange = {
+          iso: entries[0].date ? new Date(entries[0].date).toISOString() : null,
+          ts: entries[0].date,
+          who: entries[0].member?.email ||
+               `${entries[0].member?.firstName || ''} ${entries[0].member?.lastName || ''}`.trim() ||
+               '—',
+        };
+      }
+      for (const e of entries) {
+        for (const t of (e.member?.teams || [])) {
+          const tk = t.key || t;
+          teamCount[tk] = (teamCount[tk] || 0) + 1;
+        }
+      }
+      if (auditRes.partialError) errors.audit = auditRes.partialError;
+    } catch (e) { errors.audit = e.message; }
+
+    const teamNameMap = {};
+    for (const t of (G.teams || [])) teamNameMap[t.key] = t.name || t.key;
+    const topTeams = Object.entries(teamCount)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([k]) => teamNameMap[k] || k);
+
+    return {
+      key, name: proj.name || key,
+      flagCount: activeFlags.length,
+      totalFlagCount: flags.length,
+      withMaintainer, healthPct,
+      adoptionPct, hasProdEnv, statusTotal,
+      lastChange, topTeams,
+      errors,
+    };
+  }, (done, total) => {
+    setLoading(true, `Org rollup: ${done}/${total} projects…`);
+  });
+
+  G.org.projects = rows.map(r => r.ok ? r.value : { error: r.error?.message || 'failed' });
+  G.org.partialErrors = G.org.projects.filter(p => p.errors && Object.keys(p.errors).length).map(p => p.key);
+
+  setLoading(false, `Org view loaded — ${G.org.projects.length} projects`);
+}
+
+function renderOrgView() {
+  const el = document.getElementById('org-section-bd');
+  const rows = (G.org?.projects || []).filter(p => !p.error);
+  const totalFlags = rows.reduce((acc, p) => acc + (p.flagCount || 0), 0);
+  const appsCount = G.apps?.length || 0;
+  const teamsCount = G.teams?.length || 0;
+  const days = G.org?.days || 30;
+
+  rows.sort((a, b) => {
+    const aa = a.adoptionPct == null ? -1 : a.adoptionPct;
+    const bb = b.adoptionPct == null ? -1 : b.adoptionPct;
+    if (bb !== aa) return bb - aa;
+    return (b.flagCount || 0) - (a.flagCount || 0);
+  });
+
+  const stats = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px">
+      <div class="stat-box"><div class="stat-num">${rows.length}</div><div class="stat-desc">Projects</div></div>
+      <div class="stat-box"><div class="stat-num">${totalFlags.toLocaleString()}</div><div class="stat-desc">Active flags (account-wide)</div></div>
+      <div class="stat-box"><div class="stat-num">${appsCount}</div><div class="stat-desc">Applications</div></div>
+      <div class="stat-box"><div class="stat-num">${teamsCount}</div><div class="stat-desc">Teams</div></div>
+    </div>`;
+
+  const projectRows = rows.map(p => {
+    const adoptionCell = p.hasProdEnv === false
+      ? `<span class="badge bg-muted" title="No production environment in this project">no prod env</span>`
+      : p.adoptionPct == null
+        ? `<span style="color:var(--subtle)">—</span>`
+        : `<strong>${p.adoptionPct}%</strong> <span style="color:var(--subtle);font-size:11px">(${p.statusTotal})</span>`;
+
+    const adoptionBadgeClass = p.hasProdEnv === false ? 'bg-muted'
+      : p.adoptionPct == null     ? 'bg-muted'
+      : p.adoptionPct >= 60       ? 'bg-good'
+      : p.adoptionPct >= 20       ? 'bg-warn'
+      : 'bg-bad';
+    const adoptionBadgeText = p.hasProdEnv === false ? 'N/A'
+      : p.adoptionPct == null     ? '—'
+      : p.adoptionPct >= 60       ? 'Healthy'
+      : p.adoptionPct >= 20       ? 'Partial'
+      : 'Low';
+
+    const last = p.lastChange?.ts ? timeAgo(p.lastChange.ts) : 'No activity';
+    const teams = p.topTeams?.length
+      ? p.topTeams.map(t => esc(t)).join(', ')
+      : '<span style="color:var(--subtle)">—</span>';
+
+    const errBits = p.errors && Object.keys(p.errors).length
+      ? `<span class="badge bg-bad" title="${esc(Object.entries(p.errors).map(([k,v])=>k+': '+v).join(' | '))}" style="margin-left:6px">!</span>`
+      : '';
+
+    return `<tr style="cursor:pointer" onclick="drillIntoProject('${esc(p.key)}')">
+      <td><strong style="font-size:13px">${esc(p.name)}</strong>${errBits}<br>
+        <code style="font-size:10px;color:var(--subtle)">${esc(p.key)}</code></td>
+      <td style="font-size:13px">${(p.flagCount || 0).toLocaleString()}</td>
+      <td>${adoptionCell}</td>
+      <td><span class="badge ${p.healthPct >= 80 ? 'bg-good' : p.healthPct >= 50 ? 'bg-warn' : 'bg-bad'}">${p.healthPct}%</span></td>
+      <td style="font-size:12px;color:var(--muted)">${last}</td>
+      <td style="font-size:12px">${teams}</td>
+      <td><span class="badge ${adoptionBadgeClass}">${adoptionBadgeText}</span></td>
+    </tr>`;
+  }).join('');
+
+  el.innerHTML = `
+    ${stats}
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+      Adoption is sampled from <code>production</code> for each project · activity from the last ${days} days.
+      Click a row to drill into the per-project detail dashboard.
+    </p>
+    <table class="tbl">
+      <thead><tr>
+        <th>Project</th>
+        <th>Flags</th>
+        <th>Prod adoption</th>
+        <th>Flag health</th>
+        <th>Last change</th>
+        <th>Top teams</th>
+        <th>Status</th>
+      </tr></thead>
+      <tbody>${projectRows || '<tr><td colspan="7" style="color:var(--subtle)">No projects.</td></tr>'}</tbody>
+    </table>
+    ${G.org?.partialErrors?.length ? `
+      <div class="note" style="margin-top:14px;border-color:var(--orange);background:rgba(255,157,41,.08);color:var(--orange-dark)">
+        <strong>Partial errors</strong> on ${G.org.partialErrors.length} project${G.org.partialErrors.length>1?'s':''} — hover the <span class="badge bg-bad">!</span> badge for details.
+      </div>` : ''}
+    <div class="note" style="margin-top:14px">
+      <strong>How this was built:</strong> for each project we call
+      <code>GET /api/v2/flags/{key}</code>,
+      <code>GET /api/v2/flag-statuses/{key}/production</code>, and
+      <code>GET /api/v2/auditlog?spec=proj/{key}:env/*:flag/*</code> in parallel (pool size 8).
+      Account-wide <code>/applications</code> and <code>/teams</code> are fetched once and shared with the per-project drill-down.
+    </div>`;
+}
+
+// ── Navigation between org view and per-project drill-down ─────────────────
+
+function showOrgView() {
+  document.getElementById('org-section').style.display = '';
+  document.getElementById('project-detail').style.display = 'none';
+  set('strip-scope', 'org-wide');
+  document.getElementById('dashTitle').textContent = 'LaunchDarkly — Organisation Rollup';
+}
+
+function showProjectDetail() {
+  document.getElementById('org-section').style.display = 'none';
+  document.getElementById('project-detail').style.display = '';
+}
+
+async function drillIntoProject(projectKey) {
+  const projectSel = document.getElementById('projectKey');
+  projectSel.value = projectKey;
+  showProjectDetail();
+  await onProjectSelected();
+  // Prefer production env if available
+  const envSel = document.getElementById('envKey');
+  const hasProd = [...envSel.options].some(o => o.value === 'production');
+  if (hasProd) envSel.value = 'production';
+  loadDashboard();
 }
 
 // ── Render ─────────────────────────────────────────────────────────────────
