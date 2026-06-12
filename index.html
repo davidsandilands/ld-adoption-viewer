@@ -850,6 +850,8 @@ async function loadAccountWide() {
       const versionResults = await Promise.allSettled(
         G.apps.map(a => ldAll(`/applications/${encodeURIComponent(a.key)}/versions`))
       );
+      const daysVal = parseInt(document.getElementById('timeWindow').value, 10) || 30;
+      const cutoff = Date.now() - daysVal * 86400000;
       G.apps.forEach((a, i) => {
         const r = versionResults[i];
         a._versions = r.status === 'fulfilled' ? r.value : [];
@@ -858,6 +860,16 @@ async function loadAccountWide() {
           ? a._versions.reduce((acc, v) =>
               (!acc || new Date(v.creationDate) > new Date(acc.creationDate)) ? v : acc, null)
           : null;
+        // Deploy-cadence proxies (Phase A): we can't see per-app evaluations, but
+        // the version stream tells us when an SDK build of this app pinged LD.
+        a._versionsInWindow = a._versions.filter(v =>
+          v.creationDate && new Date(v.creationDate).getTime() >= cutoff).length;
+        const earliest = a._versions.length
+          ? a._versions.reduce((acc, v) =>
+              (!acc || new Date(v.creationDate) < new Date(acc.creationDate)) ? v : acc, null)
+          : null;
+        a._firstSeen = earliest?.creationDate || null;
+        a._lastSeen = a._latest?.creationDate || null;
       });
     }
   } catch(e) { G.appsError = e.message; }
@@ -881,7 +893,52 @@ async function loadAccountWide() {
     }
   } catch(e) { G.membersError = e.message; }
 
+  // Probe the Usage API. These endpoints may be Enterprise-tier only or
+  // restricted by API key permissions — fail soft so the rest of the dashboard
+  // continues to work, and gate Phase B features on the result.
+  setLoading(true, 'Checking Usage API capabilities…');
+  G.usageCapabilities = { streams: false, evaluations: false };
+  G.streamsByKind = {};
+  G.streamsError = null;
+  try {
+    const probe = await ld('/usage/streams/server');
+    G.usageCapabilities.streams = true;
+    G.streamsByKind.server = extractUsageSeries(probe);
+    // Now fetch mobile + client in parallel — probe already proved auth works.
+    const [m, c] = await Promise.allSettled([
+      ld('/usage/streams/mobile'),
+      ld('/usage/streams/client'),
+    ]);
+    if (m.status === 'fulfilled') G.streamsByKind.mobile = extractUsageSeries(m.value);
+    if (c.status === 'fulfilled') G.streamsByKind.client = extractUsageSeries(c.value);
+  } catch(e) {
+    G.streamsError = e.message;
+  }
+
   G._accountWideLoaded = true;
+}
+
+// Normalise the /usage/streams/{source} response into a flat
+// [{ time: ms, value: n }] array. LD returns slightly different shapes across
+// usage endpoints — be defensive about top-level vs items[] wrappers.
+function extractUsageSeries(resp) {
+  if (!resp) return [];
+  if (Array.isArray(resp.series)) {
+    // Some Usage responses use {series: [{time, value}, ...]}
+    return resp.series.map(p => ({ time: p.time, value: p.value ?? p[1] ?? 0 }));
+  }
+  if (Array.isArray(resp.items)) {
+    return resp.items.map(p => ({
+      time: p.time || p.date || p.timestamp,
+      value: typeof p.value === 'number' ? p.value : (p.count ?? 0),
+    }));
+  }
+  if (resp.metadata && Array.isArray(resp.metadata)) {
+    // some LD usage responses bundle as metadata + series; metadata gives labels, series gives data
+    return [];
+  }
+  if (Array.isArray(resp)) return resp.map(p => ({ time: p.time, value: p.value }));
+  return [];
 }
 
 // ── Main loader ────────────────────────────────────────────────────────────
@@ -928,6 +985,35 @@ async function loadDashboard() {
 
     // Apps + teams are account-wide — share the fetch with the org view.
     await loadAccountWide();
+
+    // Phase B Signal 2: per-flag evaluation counts (if Usage API is available).
+    // Probe once with the first flag, then fan out the rest. Capped at 200 calls.
+    G.usageEvaluations = {};
+    G.usageEvalsError = null;
+    const activeFlagKeys = (G.flags || []).filter(f => !f.archived).map(f => f.key).slice(0, 200);
+    if (activeFlagKeys.length) {
+      try {
+        setLoading(true, 'Checking flag evaluation counts…');
+        const probeKey = activeFlagKeys[0];
+        const probe = await ld(`/usage/evaluations/${encodeURIComponent(projectKey)}/${encodeURIComponent(envKey)}/${encodeURIComponent(probeKey)}`);
+        G.usageCapabilities.evaluations = true;
+        G.usageEvaluations[probeKey] = extractUsageSeries(probe);
+        const remaining = activeFlagKeys.slice(1);
+        if (remaining.length) {
+          setLoading(true, `Fetching evaluation counts for ${remaining.length} flags…`);
+          const results = await pool(remaining, 8, async (k) => {
+            const r = await ld(`/usage/evaluations/${encodeURIComponent(projectKey)}/${encodeURIComponent(envKey)}/${encodeURIComponent(k)}`);
+            return { k, series: extractUsageSeries(r) };
+          });
+          for (const r of results) {
+            if (r.ok) G.usageEvaluations[r.value.k] = r.value.series;
+          }
+        }
+      } catch(e) {
+        G.usageCapabilities.evaluations = false;
+        G.usageEvalsError = e.message;
+      }
+    }
 
     setLoading(true, 'Loading audit log…');
     G.audit = [];
@@ -1289,19 +1375,21 @@ function renderOrgDetailApps() {
     acc[k] = (acc[k] || 0) + 1;
     return acc;
   }, {});
+  const days = G.org?.days || 30;
   const now = Date.now();
-  const windowMs = (G.org?.days || 30) * 86400000;
+  const windowMs = days * 86400000;
 
+  let activeCount = 0, staleCount = 0, noVerCount = 0;
   const body = apps.slice().sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key)).map(a => {
     const latest = a._latest;
     let badgeClass, badgeText, lastReported;
     if (a._versionsError) { badgeClass = 'bg-warn'; badgeText = 'Version fetch failed'; lastReported = '—'; }
-    else if (!latest)     { badgeClass = 'bg-bad';  badgeText = 'No versions';          lastReported = 'Never'; }
+    else if (!latest)     { badgeClass = 'bg-bad';  badgeText = 'No versions';          lastReported = 'Never'; noVerCount++; }
     else {
       const age = now - new Date(latest.creationDate).getTime();
       lastReported = timeAgo(latest.creationDate);
-      if (age <= windowMs) { badgeClass = 'bg-good'; badgeText = 'Active'; }
-      else                 { badgeClass = 'bg-warn'; badgeText = 'Stale'; }
+      if (age <= windowMs) { badgeClass = 'bg-good'; badgeText = 'Active'; activeCount++; }
+      else                 { badgeClass = 'bg-warn'; badgeText = 'Stale'; staleCount++; }
     }
     const kindClass = { server:'bg-blue', mobile:'bg-good', client:'bg-warn', browser:'bg-warn' }[a.kind] || 'bg-muted';
     const kindBadge = a.kind ? `<span class="badge ${kindClass}">${esc(a.kind)}</span>` : '<span style="color:var(--subtle)">—</span>';
@@ -1309,30 +1397,132 @@ function renderOrgDetailApps() {
       ? `<strong style="font-size:12px">${esc(latest.version || '—')}</strong><br>
          <code style="font-size:10px;color:var(--subtle)">${esc(latest.sdkLibrary || '')}${latest.sdkVersion ? ' ' + esc(latest.sdkVersion) : ''}</code>`
       : `<span style="color:var(--subtle);font-size:12px">—</span>`;
-    return `<tr>
+    const deployCount = a._versionsInWindow || 0;
+    const deployCell = a._versions?.length
+      ? `<strong style="font-size:13px">${deployCount}</strong>
+         <span style="font-size:10px;color:var(--subtle)"> / ${a._versions.length} all-time</span>`
+      : `<span style="color:var(--subtle)">0</span>`;
+    return `<tr data-app-key="${esc(a.key)}" class="app-row" style="cursor:pointer" onclick="toggleAppHistory(this)" title="Click to show this app's SDK version history">
       <td><strong style="font-size:12px">${esc(a.name || a.key)}</strong><br>
         <code style="font-size:10px;color:var(--subtle)">${esc(a.key)}</code></td>
       <td>${kindBadge}</td>
       <td>${verCell}</td>
+      <td title="SDK versions reported in the last ${days} days">${deployCell}</td>
       <td style="font-size:12px;color:var(--muted)">${lastReported}</td>
       <td><span class="badge ${badgeClass}">${badgeText}</span></td>
     </tr>`;
   }).join('');
 
+  const streamsBlock = renderStreamsBlock();
+
   return `
     <div class="sub-hd">Applications registered to this account (${apps.length})</div>
+    ${streamsBlock}
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px">
+      <div class="stat-box ${activeCount?'s-good':''}"><div class="stat-num">${activeCount}</div><div class="stat-desc">Active (≤${days}d)</div></div>
+      <div class="stat-box ${staleCount?'s-warn':''}"><div class="stat-num">${staleCount}</div><div class="stat-desc">Stale (>${days}d)</div></div>
+      <div class="stat-box ${noVerCount?'s-bad':''}"><div class="stat-num">${noVerCount}</div><div class="stat-desc">No versions reported</div></div>
+    </div>
     <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:10px;flex-wrap:wrap">
       ${Object.entries(kindCounts).map(([k, n]) =>
         `<span><strong style="color:var(--ink)">${n}</strong> ${esc(k)}</span>`
       ).join('<span class="sep">·</span>')}
     </div>
     <table class="tbl">
-      <thead><tr><th>Application</th><th>Kind</th><th>Latest version</th><th>Last reported</th><th>Activity</th></tr></thead>
+      <thead><tr>
+        <th>Application</th><th>Kind</th><th>Latest version</th><th>Deploys (${days}d)</th><th>Last reported</th><th>Activity</th>
+      </tr></thead>
       <tbody>${body}</tbody>
     </table>
     <div class="note" style="margin-top:12px">
       LD applications are account-scoped — the same registry appears for every project drill-down.
+      <strong>LD does not expose per-application flag-evaluation events via REST</strong> — deploy
+      cadence (SDK versions reported in the window) is the closest signal for application usage.<br>
       Endpoints: <code>GET /api/v2/applications</code> · <code>GET /api/v2/applications/{key}/versions</code>
+    </div>`;
+}
+
+// Inject/remove a sub-row immediately under the clicked app row, showing all
+// SDK versions reported for that app newest-first. Reused by Layer 2 and the
+// Org Apps detail panel — both render rows with the same data-app-key attr.
+function toggleAppHistory(rowEl) {
+  const next = rowEl.nextElementSibling;
+  if (next && next.classList.contains('app-history-row')) {
+    next.remove();
+    return;
+  }
+  const key = rowEl.getAttribute('data-app-key');
+  const app = (G.apps || []).find(a => a.key === key);
+  if (!app) return;
+
+  const cols = rowEl.children.length;
+  const versions = (app._versions || []).slice().sort((a, b) =>
+    new Date(b.creationDate).getTime() - new Date(a.creationDate).getTime());
+
+  let body;
+  if (app._versionsError) {
+    body = `<div class="note" style="margin:8px 0;border-color:var(--pink);background:rgba(255,53,162,.06);color:var(--pink-dark)">
+      <strong>Could not fetch versions:</strong> ${esc(app._versionsError)}
+    </div>`;
+  } else if (!versions.length) {
+    body = `<p style="font-size:12px;color:var(--muted);margin:8px 0">
+      This application is registered but no SDK versions have been reported yet — the SDK has not initialised
+      with this <code>applicationId</code>, or no <code>applicationVersion</code> was sent.</p>`;
+  } else {
+    const meta = `
+      <div style="display:flex;gap:18px;font-size:12px;color:var(--muted);margin:8px 0 10px">
+        <span><strong style="color:var(--ink)">${versions.length}</strong> versions reported total</span>
+        <span class="sep">·</span>
+        <span>First seen: <strong style="color:var(--ink)">${app._firstSeen ? timeAgo(app._firstSeen) : '—'}</strong></span>
+        <span class="sep">·</span>
+        <span>Last seen: <strong style="color:var(--ink)">${app._lastSeen ? timeAgo(app._lastSeen) : '—'}</strong></span>
+      </div>`;
+    const rows = versions.slice(0, 50).map((v, i) => {
+      const ts = v.creationDate ? new Date(v.creationDate) : null;
+      const dateAbs = ts ? ts.toISOString().slice(0, 10) : '—';
+      const dateRel = ts ? timeAgo(v.creationDate) : '—';
+      const isLatest = i === 0;
+      return `<tr>
+        <td><strong style="font-size:12px">${esc(v.version || '—')}</strong>${isLatest ? ' <span class="badge bg-good" style="margin-left:6px">latest</span>' : ''}</td>
+        <td style="font-size:12px"><code style="font-size:10px;color:var(--subtle)">${esc(v.sdkLibrary || '—')}${v.sdkVersion ? ' ' + esc(v.sdkVersion) : ''}</code></td>
+        <td style="font-size:12px;color:var(--muted)">${dateAbs}</td>
+        <td style="font-size:12px;color:var(--muted)">${dateRel}</td>
+      </tr>`;
+    }).join('');
+    const overflowNote = versions.length > 50
+      ? `<p style="font-size:11px;color:var(--subtle);margin-top:6px">Showing the most recent 50 of ${versions.length} versions.</p>`
+      : '';
+    body = `${meta}
+      <table class="tbl" style="background:#FFF">
+        <thead><tr><th>App version</th><th>SDK</th><th>First reported</th><th>Relative</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>${overflowNote}`;
+  }
+
+  const trWrap = document.createElement('tr');
+  trWrap.className = 'app-history-row';
+  trWrap.innerHTML = `<td colspan="${cols}" style="padding:12px 16px;background:#F8F8F8;border-left:3px solid var(--blue)">${body}</td>`;
+  rowEl.parentNode.insertBefore(trWrap, rowEl.nextSibling);
+}
+
+// Placeholder for the Phase B SDK stream block. Returns the rendered HTML if
+// the streams probe succeeded; otherwise returns an empty string.
+function renderStreamsBlock() {
+  if (!G.usageCapabilities?.streams) return '';
+  const counts = G.streamsByKind || {};
+  const sources = ['server', 'mobile', 'client'];
+  const cells = sources.map(s => {
+    const series = counts[s];
+    if (!series || !series.length) {
+      return `<div class="stat-box"><div class="stat-num" style="color:var(--subtle)">—</div><div class="stat-desc">${s} SDKs</div></div>`;
+    }
+    const latest = series[series.length - 1]?.value ?? series[series.length - 1] ?? 0;
+    return `<div class="stat-box ${latest > 0 ? 's-good' : ''}"><div class="stat-num">${Number(latest).toLocaleString()}</div><div class="stat-desc">${s} SDK conns</div></div>`;
+  }).join('');
+  return `
+    <p style="font-size:12px;color:var(--muted);margin:0 0 6px">Live SDK stream connections by source (account-wide).</p>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px">
+      ${cells}
     </div>`;
 }
 
@@ -1576,12 +1766,19 @@ function renderLayer2(apps, statuses, activeFlags, projectKey) {
         ? `<span class="badge ${kindClass}">${esc(a.kind)}</span>`
         : '<span style="color:var(--subtle)">—</span>';
 
-      return `<tr>
+      const deployCount = a._versionsInWindow || 0;
+      const deployCell = a._versions?.length
+        ? `<strong style="font-size:13px">${deployCount}</strong>
+           <span style="font-size:10px;color:var(--subtle)"> / ${a._versions.length} all-time</span>`
+        : `<span style="color:var(--subtle)">0</span>`;
+
+      return `<tr data-app-key="${esc(a.key)}" class="app-row" style="cursor:pointer" onclick="toggleAppHistory(this)" title="Click to show this app's SDK version history">
         <td><strong style="font-size:12px">${esc(a.name || a.key)}</strong><br>
           <code style="font-size:10px;color:var(--subtle)">${esc(a.key)}</code></td>
         <td>${kindBadge}</td>
         <td style="font-size:12px">${esc(maintText)}</td>
         <td>${verCell}</td>
+        <td title="SDK versions reported in the last ${days} days">${deployCell}</td>
         <td style="font-size:12px;color:var(--muted)">${lastReported}</td>
         <td><span class="badge ${badgeClass}">${badgeText}</span></td>
       </tr>`;
@@ -1601,14 +1798,15 @@ function renderLayer2(apps, statuses, activeFlags, projectKey) {
       </div>
       <table class="tbl">
         <thead><tr>
-          <th>Application</th><th>Kind</th><th>Maintainer</th><th>Latest version</th><th>Last reported</th><th>Activity</th>
+          <th>Application</th><th>Kind</th><th>Maintainer</th><th>Latest version</th><th>Deploys (${days}d)</th><th>Last reported</th><th>Activity</th>
         </tr></thead>
         <tbody>${appRows}</tbody>
       </table>
       <div class="note" style="margin-top:12px">
         <strong>Scope note:</strong> LD applications are account-scoped, not project-scoped — every app
         registered against this LD account is shown here regardless of which project's flags it evaluates.
-        LD's REST API does not expose an application↔project mapping.<br>
+        LD's REST API does not expose per-application flag-evaluation events — deploy cadence (how many
+        SDK versions reported in the window) is the closest signal for application usage.<br>
         Endpoints: <code>GET /api/v2/applications</code> · <code>GET /api/v2/applications/{key}/versions</code>
       </div>`;
   }
@@ -1649,18 +1847,44 @@ function renderLayer2(apps, statuses, activeFlags, projectKey) {
       if (key) statusByKey[key] = s;
     }
 
+    const evalsAvailable = !!G.usageCapabilities?.evaluations;
+    const evalDaysWindow = G.days || 30;
+    const evalCutoffMs = Date.now() - evalDaysWindow * 86400000;
+
     const flagRows = activeFlags.map(f => {
       const st = statusByKey[f.key];
       const name = st?._name || 'unknown';
       const last = st?._lastRequested ? timeAgo(st._lastRequested) : 'Never';
       const badgeClass = name === 'active' ? 'bg-blue' : name === 'launched' ? 'bg-good' : name === 'new' ? 'bg-bad' : 'bg-warn';
+      let evalsCell = '';
+      if (evalsAvailable) {
+        const series = G.usageEvaluations?.[f.key] || [];
+        const windowed = series.filter(p => p.time && new Date(p.time).getTime() >= evalCutoffMs);
+        const total = windowed.reduce((acc, p) => acc + (p.value || 0), 0);
+        const tooltipLines = windowed.slice(-7).map(p => {
+          const d = new Date(p.time).toISOString().slice(0,10);
+          return `${d}: ${(p.value||0).toLocaleString()}`;
+        }).join('\n') || 'No daily data';
+        evalsCell = `<td style="font-size:12px" title="${esc(tooltipLines)}">${total > 0 ? `<strong>${total.toLocaleString()}</strong>` : '<span style="color:var(--subtle)">0</span>'}</td>`;
+      }
       return `<tr>
         <td><strong style="font-size:12px">${esc(f.name || f.key)}</strong><br>
           <code style="font-size:10px;color:var(--subtle)">${esc(f.key)}</code></td>
         <td><span class="badge ${badgeClass}">${name}</span></td>
         <td style="font-size:12px;color:var(--muted)">${last}</td>
+        ${evalsCell}
       </tr>`;
     }).join('');
+
+    const evalsHeader = evalsAvailable
+      ? `<th title="Total evaluations in the last ${evalDaysWindow} days · /usage/evaluations">Evals (${evalDaysWindow}d)</th>`
+      : '';
+    const evalsNote = evalsAvailable
+      ? `<p style="font-size:11px;color:var(--muted);margin-top:6px">Evaluation counts from <code>/api/v2/usage/evaluations/{proj}/{env}/{flag}</code> · capped at first 200 flags · hover a count for daily breakdown.</p>`
+      : (G.usageEvalsError
+          ? `<p style="font-size:11px;color:var(--muted);margin-top:6px">Per-flag evaluation counts not available: <em>${esc(G.usageEvalsError)}</em>.</p>`
+          : '');
+    const flagsColspan = evalsAvailable ? 4 : 3;
 
     evalPanel = `
       <div class="two-col">
@@ -1677,9 +1901,10 @@ function renderLayer2(apps, statuses, activeFlags, projectKey) {
         <div>
           <div class="sub-hd">Flags in this Project</div>
           <table class="tbl">
-            <thead><tr><th>Flag</th><th>Status in ${esc(envKey)}</th><th>Last Evaluated</th></tr></thead>
-            <tbody>${flagRows || '<tr><td colspan="3" style="color:var(--subtle)">No flags found</td></tr>'}</tbody>
+            <thead><tr><th>Flag</th><th>Status in ${esc(envKey)}</th><th>Last Evaluated</th>${evalsHeader}</tr></thead>
+            <tbody>${flagRows || `<tr><td colspan="${flagsColspan}" style="color:var(--subtle)">No flags found</td></tr>`}</tbody>
           </table>
+          ${evalsNote}
         </div>
       </div>`;
   }
@@ -1973,6 +2198,22 @@ function renderApiDocs() {
       curl: `curl "https://app.launchdarkly.com/api/v2/members?limit=100" \\
   -H "Authorization: $LD_API_KEY"`,
       fields: 'items[]._id, items[].email, items[].firstName, items[].lastName, items[].teams[].key'
+    },
+    {
+      title: 'SDK stream connections by source — probed',
+      layer: 'Layer 2',
+      purpose: 'Live SSE stream-connection counts per SDK source kind (server / mobile / client). Account-wide aggregate, no per-app split. The dashboard probes /usage/streams/server once after Connect; if the call succeeds we fetch all three sources and display them as stat boxes above the Org Apps table. Endpoint may be Enterprise-tier-only — failure is silent and the panel just omits the row.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/usage/streams/server" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'Time series of active SSE stream connections. Shape: {items: [{time, value}, ...]} or {series: [...]}; normalised by extractUsageSeries().'
+    },
+    {
+      title: 'Flag evaluation counts per env — probed',
+      layer: 'Layer 2',
+      purpose: 'Daily evaluation counts for a single flag in a single environment. The closest thing LD\'s REST API exposes to per-app usage — it tells you which flags are being hit at all (but not which app hit them). Probed once with the first active flag; if successful, fanned out via pool(8) capped at 200 flags per drill-down. Hover the Evals column in the per-flag table to see the daily breakdown.',
+      curl: `curl "https://app.launchdarkly.com/api/v2/usage/evaluations/${projectKey}/${envKey}/my-flag-key" \\
+  -H "Authorization: $LD_API_KEY"`,
+      fields: 'Time series of evaluation counts. Same shape as /usage/streams; normalised by extractUsageSeries(). Endpoint may be Enterprise-tier-only.'
     }
   ];
 

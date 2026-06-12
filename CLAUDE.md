@@ -88,6 +88,14 @@ These were discovered by building and testing against the real LD API. Feed back
 - **Reality**: `member._id`, `member.email`, `member.firstName`, `member.lastName` are populated, but `member.teams` is absent or empty in every entry observed. Member counts work; team rollups silently return zero, producing confusing UI ("36 events for David" but "no team-attributed entries" for the team David belongs to).
 - **Fix**: fetch `/api/v2/members` once per Connect, build a `{ memberId → [teamKey] }` map (`G.memberTeams`), and join on `entry.member._id` in the renderer instead of trusting the embedded `member.teams` field. Both the org rollup and the per-project Layer 3 do this lookup now.
 
+### 7. There is no per-application flag-evaluation feed in the REST API
+- **What's not exposed**: no endpoint joins `applicationId` → `flagKey` → timestamp. You cannot answer "which flags did app X evaluate, and when" via REST.
+- **Closest signals available**:
+  - **Deploy cadence** — `/applications/{key}/versions` returns one record per SDK build that pinged LD. Counting records in the activity window gives a strong "is this app being shipped" read. Each version has `version`, `creationDate` (first-seen of that version string), `sdkLibrary`, `sdkVersion`. Used in Layer 2 + Org Apps detail as the "Deploys (Nd)" column.
+  - **Per-flag evaluation counts** (env-scoped, not app-scoped) — `GET /api/v2/usage/evaluations/{proj}/{env}/{flag}` returns a daily time series. Probed at drill-down; if available, fanned out via `pool(8)` capped at 200 flags. Shown as the "Evals (Nd)" column in Layer 2's per-flag table.
+  - **Live SDK stream connections** — `GET /api/v2/usage/streams/{server|mobile|client}` returns active SSE connection counts. Account-wide aggregate, no per-app split. Probed and shown as a row of stat boxes above the Org Apps table.
+- **Both Usage API endpoints may be Enterprise-tier only.** The dashboard probes them once per Connect and silently degrades when they return 401/403 — the deploy-cadence work in Phase A stands on its own.
+
 ---
 
 ## Known limitations of the browser-based approach
