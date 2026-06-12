@@ -5,5 +5,8 @@ image (1).png
 # Local Claude settings
 .claude/settings.local.json
 
+# Editor-local config
+.vscode/
+
 # OS noise
 .DS_Store
