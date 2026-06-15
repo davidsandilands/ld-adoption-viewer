@@ -1,6 +1,6 @@
 # LaunchDarkly Adoption Dashboard
 
-A single-file HTML tool for tracking LaunchDarkly adoption across three visibility layers: Team & Area, Application, and Engineer Activity. The layer model was inspired by the LD mandate visibility approach piloted at Pandora, but the tool is generic — any LD account can connect and load their data. Run it locally by opening `index.html` in a browser, or host it on any static site (GitHub Pages, Netlify, S3).
+A single-file HTML tool for tracking LaunchDarkly adoption across three visibility layers: Team & Area, Application, and Engineer Activity. The layer model was inspired by the LD mandate visibility approach piloted at a customer, but the tool is generic — any LD account can connect and load their data. Run it locally by opening `index.html` in a browser, or host it on any static site (GitHub Pages, Netlify, S3).
 
 ---
 
